@@ -58,27 +58,31 @@ function copyWechat() {
 }
 
 /**
- * 复制订单信息（主转化动作）：完整单据 + 中介微信一次带齐，教员粘贴即完成报单。
- * 中介拿「编号」可在订单管理精确检索，其余字段供线下比对微信原文。
+ * 复制订单信息（主转化动作）：直接复制解析前的微信原文——零损失零折算争议，
+ * 中介收到的就是自家群里原文的精确复刻（2026-11-22 用户拍板）。
+ * 极老数据无原文时回退结构化字段拼装，保证按钮永远有产出。
  */
 function copyOrderInfo() {
   const d = detail.value;
   if (!d) return;
-  const priceLine = d.needs_manual_price
-    ? "待定价"
-    : `¥${Number(d.base_price)}/次 · 每周${d.weekly_frequency}次`;
-  const lines = [
-    `【${d.grade_subject}】${priceLine}`,
-    d.price_total ? `课酬原文：${d.price_total}` : "",
-    `上课地址：${d.fuzzy_address}`,
-    d.subway_remark ? `交通：${d.subway_remark}` : "",
-    d.requirements ? `学员情况与要求：${d.requirements}` : "",
-    `编号：${d.raw_id}`,
-    `信息费 ¥${Number(d.calculated_info_fee)}（定金 ¥${Number(d.deposit_amount)} + 尾款 ¥${Number(d.balance_amount)}）`,
-  ].filter(Boolean);
-  const target = wechat();
-  if (target) lines.push(`中介微信：${target}`);
-  void copyContact(lines.join("\n"), "已复制完整订单信息，发给中介即可报单");
+  const raw = String(d.raw_text || "").trim();
+  if (!raw) {
+    const priceLine = d.needs_manual_price
+      ? "待定价"
+      : `¥${Number(d.base_price)}/次 · 每周${d.weekly_frequency}次`;
+    const lines = [
+      `【${d.grade_subject}】${priceLine}`,
+      `上课地址：${d.fuzzy_address}`,
+      d.requirements ? `学员情况与要求：${d.requirements}` : "",
+      `编号：${d.raw_id}`,
+      `信息费 ¥${Number(d.calculated_info_fee)}（定金 ¥${Number(d.deposit_amount)} + 尾款 ¥${Number(d.balance_amount)}）`,
+    ].filter(Boolean);
+    const target = wechat();
+    if (target) lines.push(`中介微信：${target}`);
+    void copyContact(lines.join("\n"), "该单无原文记录，已复制结构化信息");
+    return;
+  }
+  void copyContact(raw, "已复制订单原文，发给中介即可报单");
 }
 </script>
 
