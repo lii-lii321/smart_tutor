@@ -58,7 +58,8 @@ function copyWechat() {
 }
 
 /**
- * 复制订单信息（主转化动作）：单据要点 + 中介微信一次带齐，教员粘贴即完成报单。
+ * 复制订单信息（主转化动作）：完整单据 + 中介微信一次带齐，教员粘贴即完成报单。
+ * 中介拿「编号」可在订单管理精确检索，其余字段供线下比对微信原文。
  */
 function copyOrderInfo() {
   const d = detail.value;
@@ -68,13 +69,16 @@ function copyOrderInfo() {
     : `¥${Number(d.base_price)}/次 · 每周${d.weekly_frequency}次`;
   const lines = [
     `【${d.grade_subject}】${priceLine}`,
-    `地址：${d.fuzzy_address}`,
+    d.price_total ? `课酬原文：${d.price_total}` : "",
+    `上课地址：${d.fuzzy_address}`,
+    d.subway_remark ? `交通：${d.subway_remark}` : "",
+    d.requirements ? `学员情况与要求：${d.requirements}` : "",
     `编号：${d.raw_id}`,
     `信息费 ¥${Number(d.calculated_info_fee)}（定金 ¥${Number(d.deposit_amount)} + 尾款 ¥${Number(d.balance_amount)}）`,
-  ];
+  ].filter(Boolean);
   const target = wechat();
   if (target) lines.push(`中介微信：${target}`);
-  void copyContact(lines.join("\n"), "已复制订单信息，发给中介即可报单");
+  void copyContact(lines.join("\n"), "已复制完整订单信息，发给中介即可报单");
 }
 </script>
 
