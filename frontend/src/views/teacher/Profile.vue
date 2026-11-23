@@ -23,6 +23,7 @@ import { publicApi, type Scorecard } from "@/api/public";
 import { subscriptionsApi, type TeacherSubscription } from "@/api/subscriptions";
 import { formatMoney } from "@/utils/format";
 import { getApiErrorMessage } from "@/utils/apiError";
+import VerificationCenter from "@/components/teacher/VerificationCenter.vue";
 import type { ApplicationStatus } from "@/api/types";
 import TeacherTabbar from "@/components/TeacherTabbar.vue";
 import ResumeLibrary from "@/components/teacher/profile/ResumeLibrary.vue";
@@ -333,6 +334,9 @@ async function handleLogout() {
         <span class="min-w-0 flex-1">{{ auth.teacher.highlights }}</span>
       </div>
     </section>
+
+    <!-- 认证中心：实名与学历材料上传 + 人工审核状态（公安备案合规：未认证不可投递） -->
+    <VerificationCenter />
 
     <!-- 数据卡：资产统计 + 我的投递两段合一（2026-10-29 去臃肿：4 个独立小盒并成一段）；
          统计值带数字滚动进场 -->

@@ -87,7 +87,15 @@ export interface MyTeacher {
   violation_count: number;
   avg_rating?: number | null;
   is_blacklisted: boolean;
+  verify_status: "none" | "pending" | "approved" | "rejected";
+  verify_reject_reason?: string | null;
+  verified_at?: string | null;
   last_applied_at?: string | null;
+}
+
+export interface TeacherVerificationReview {
+  action: "approve" | "reject";
+  reason?: string | null;
 }
 
 export interface TenantRoiSummary {
@@ -148,6 +156,22 @@ export const tenantsApi = {
 
   myBlacklistStatus: () =>
     client.get<BlacklistStatusItem[]>("/tenants/blacklist-status").then((r) => r.data),
+
+  reviewTeacherVerification: (teacherId: number, action: "approve" | "reject", reason?: string | null) =>
+    client
+      .patch<MyTeacher>(`/tenants/teachers/${teacherId}/verification`, { action, reason: reason || null })
+      .then((r) => r.data),
+
+  verificationMaterialUrl: async (teacherId: number, kind: "id_card" | "student_cert" | "handheld") => {
+    try {
+      const resp = await client.get(`/tenants/teachers/${teacherId}/verification/materials/${kind}`, {
+        responseType: "blob",
+      });
+      return URL.createObjectURL(resp.data as Blob);
+    } catch {
+      return null;
+    }
+  },
 
   listTeachers: (params?: {
     q?: string;
