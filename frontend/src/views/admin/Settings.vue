@@ -13,10 +13,12 @@ import { showToast } from "vant";
 const router = useRouter();
 const auth = useAuthStore();
 
-const boardOrigin = window.location.origin;
-const inviteLink = ref(`${boardOrigin}/teacher/board/${auth.tenant?.invite_code || DEFAULT_INVITE_CODE}`);
+// 分发链接生成：优先用配置的正式域名（HTTPS + 备案），本地开发/未配置时回退当前来源。
+// 不随访问地址变化——中介用 IP 打开后台，复制出去的也应是正式域名链接
+const SITE_ORIGIN = (import.meta.env.VITE_SITE_DOMAIN as string | undefined) || window.location.origin;
+const inviteLink = ref(`${SITE_ORIGIN}/teacher/board/${auth.tenant?.invite_code || DEFAULT_INVITE_CODE}`);
 // 轻薄版橱窗（免登录看单窗口）：与上方完整版橱窗并行的分发入口，纯增量
-const liteLink = ref(`${boardOrigin}/lite/${auth.tenant?.invite_code || DEFAULT_INVITE_CODE}`);
+const liteLink = ref(`${SITE_ORIGIN}/lite/${auth.tenant?.invite_code || DEFAULT_INVITE_CODE}`);
 
 const pwForm = ref({ oldPassword: "", newPassword: "" });
 const pwSaving = ref(false);
