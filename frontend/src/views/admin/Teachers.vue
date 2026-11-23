@@ -65,14 +65,63 @@ async function loadMoreTeachersSafe() {
 
 // ── 概览：三个可点数字即筛选器 ──
 const searchText = ref("");
-const listFilter = ref<"all" | "available" | "blacklisted">("all");
-const overviewFilters: Array<{ key: "all" | "available" | "blacklisted"; label: string }> = [
+const listFilter = ref<"all" | "available" | "blacklisted" | "pending">("all");
+const overviewFilters: Array<{ key: "all" | "available" | "blacklisted" | "pending"; label: string }> = [
   { key: "all", label: "全部教员" },
   { key: "available", label: "可推单" },
   { key: "blacklisted", label: "已拉黑" },
+  { key: "pending", label: "认证待处理" },
 ];
 
 const availableCount = computed(() => teachers.value.filter((t) => !t.is_blacklisted).length);
+// 认证待处理（pending 待审核 + rejected 被驳回未重交）：公安备案合规的人工审核队列
+const pendingVerifyCount = computed(
+  () => teachers.value.filter((t) => ["pending", "rejected"].includes(t.verify_status || "none")).length,
+);
+
+function verifyBadge(t: MyTeacher) {
+  const map: Record<string, { text: string; cls: string }> = {
+    pending: { text: "认证待审核", cls: "bg-warning-soft text-warning-deep" },
+    approved: { text: "已认证", cls: "bg-success-soft text-success-deep" },
+    rejected: { text: "认证被驳回", cls: "bg-danger-soft text-danger-deep" },
+  };
+  return map[t.verify_status || "none"] || null;
+}
+
+const verifyDialog = ref(false);
+const verifyTarget = ref<MyTeacher | null>(null);
+const verifyMaterials = ref<Record<string, string | null>>({});
+const verifyReason = ref("");
+const verifySaving = ref(false);
+
+async function openVerify(t: MyTeacher) {
+  verifyTarget.value = t;
+  verifyMaterials.value = {};
+  verifyReason.value = t.verify_reject_reason || "";
+  verifyDialog.value = true;
+  for (const kind of ["id_card", "student_cert", "handheld"] as const) {
+    verifyMaterials.value[kind] = await tenantsApi.verificationMaterialUrl(t.teacher_id, kind);
+  }
+}
+
+async function submitVerify(action: "approve" | "reject") {
+  if (!verifyTarget.value || verifySaving.value) return;
+  if (action === "reject" && !verifyReason.value.trim()) {
+    showToast("驳回必须填写原因，供教员修改材料");
+    return;
+  }
+  verifySaving.value = true;
+  try {
+    await tenantsApi.reviewTeacherVerification(verifyTarget.value.teacher_id, action, verifyReason.value.trim());
+    showToast(action === "approve" ? "已通过认证，教员已解锁投递" : "已驳回，教员可修改材料重新提交");
+    verifyDialog.value = false;
+    await loadTeachersSafe();
+  } catch (e) {
+    showToast(getApiErrorMessage(e, "审核操作失败，请重试"));
+  } finally {
+    verifySaving.value = false;
+  }
+}
 const blacklistedCount = computed(() => teachers.value.filter((t) => t.is_blacklisted).length);
 const totalApplications = computed(() =>
   teachers.value.reduce((sum, t) => sum + Number(t.applications_total || 0), 0),
@@ -104,6 +153,11 @@ const filteredTeachers = computed(() => {
   let list = teachers.value.filter((t) => {
     if (listFilter.value === "available" && t.is_blacklisted) return false;
     if (listFilter.value === "blacklisted" && !t.is_blacklisted) return false;
+    if (
+      listFilter.value === "pending" &&
+      !["pending", "rejected"].includes(t.verify_status || "none")
+    )
+      return false;
     if (!kw) return true;
     return (
       t.name.toLowerCase().includes(kw) ||
@@ -293,7 +347,15 @@ async function exportTeachers() {
           @click="listFilter = f.key"
         >
           <span class="block text-display font-bold leading-7 tabular-nums">
-            {{ f.key === "all" ? teachers.length : f.key === "available" ? availableCount : blacklistedCount }}
+            {{
+              f.key === "all"
+                ? teachers.length
+                : f.key === "available"
+                  ? availableCount
+                  : f.key === "pending"
+                    ? pendingVerifyCount
+                    : blacklistedCount
+            }}
           </span>
           <span
             class="mt-0.5 block text-caption"
@@ -386,6 +448,11 @@ async function exportTeachers() {
                     class="shrink-0 rounded px-1.5 py-0.5 text-caption font-medium leading-4"
                     :class="stateChip(teacher).cls"
                   >{{ stateChip(teacher).text }}</span>
+                  <span
+                    v-if="verifyBadge(teacher)"
+                    class="shrink-0 rounded px-1.5 py-0.5 text-caption font-medium leading-4"
+                    :class="verifyBadge(teacher)!.cls"
+                  >{{ verifyBadge(teacher)!.text }}</span>
                 </span>
                 <span
                   v-if="relativeApplied(teacher.last_applied_at)"
@@ -398,6 +465,15 @@ async function exportTeachers() {
               <div class="mt-0.5 truncate text-body-sm text-muted">
                 {{ [teacher.school, teacher.gender === "female" ? "女" : teacher.gender === "male" ? "男" : ""].filter(Boolean).join(" · ") || "—" }}
               </div>
+              <!-- 认证材料人工审核入口：pending/rejected 单可见 -->
+              <button
+                v-if="['pending', 'rejected'].includes(teacher.verify_status || 'none')"
+                type="button"
+                class="mt-2 rounded-lg border border-ink bg-surface px-3 py-1.5 text-caption font-semibold text-ink transition-colors hover:bg-surface-soft"
+                @click.stop="openVerify(teacher)"
+              >
+                审核认证材料（身份证 / 学生证 / 手持照）
+              </button>
             </div>
           </div>
 
@@ -570,6 +646,51 @@ async function exportTeachers() {
               拉黑该教员
             </button>
           </template>
+        </div>
+      </div>
+    </van-popup>
+
+    <!-- 认证材料审核弹层：核对身份证与学历材料（学生证/学信网验证报告） -->
+    <van-popup v-model:show="verifyDialog" position="bottom" round class="max-h-[85vh]">
+      <div class="flex flex-col gap-3 px-4 pb-[calc(20px+env(safe-area-inset-bottom))] pt-4">
+        <h3 class="text-base font-semibold text-ink">审核认证材料 — {{ verifyTarget?.name }}</h3>
+        <p class="text-xs leading-5 text-muted">
+          核对身份证与学历材料（学生证/学信网《学籍在线验证报告》可凭验证码到 chsi.com.cn 核真伪）。
+          通过后教员解锁投递并点亮「已认证」标识；驳回必须填写原因。
+        </p>
+        <div
+          v-if="verifyTarget?.verify_reject_reason"
+          class="rounded-md bg-danger-soft px-2 py-1.5 text-xs text-danger-deep"
+        >
+          上次驳回原因：{{ verifyTarget?.verify_reject_reason }}
+        </div>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div v-for="kind in (['id_card', 'student_cert', 'handheld'] as const)" :key="kind">
+            <div class="mb-1 text-xs font-medium text-secondary">
+              {{ kind === "id_card" ? "身份证人像面" : kind === "student_cert" ? "学生证 / 学信网报告" : "手持身份证照" }}
+            </div>
+            <img
+              v-if="verifyMaterials[kind]"
+              :src="verifyMaterials[kind]!"
+              class="w-full rounded-lg border border-default"
+              alt="认证材料"
+            />
+            <div v-else class="rounded-lg border border-dashed border-default p-4 text-center text-caption text-muted">
+              未上传
+            </div>
+          </div>
+        </div>
+        <van-field
+          v-model="verifyReason"
+          label="驳回原因"
+          placeholder="驳回时必填，供教员修改材料"
+          maxlength="200"
+        />
+        <div class="grid grid-cols-2 gap-3">
+          <AppButton block size="md" variant="secondary" :disabled="verifySaving" @click="submitVerify('reject')">
+            驳回
+          </AppButton>
+          <AppButton block size="md" :loading="verifySaving" @click="submitVerify('approve')">通过认证</AppButton>
         </div>
       </div>
     </van-popup>

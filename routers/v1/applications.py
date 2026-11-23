@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from config import settings
 from database import get_db
 from middleware.auth import TokenPayload, assert_tenant_scope, require_role, tenant_scoped
 from models.domain import (
@@ -419,6 +420,14 @@ async def apply_order(
         raise HTTPException(status_code=404, detail="教员不存在")
     if teacher.is_banned:
         raise HTTPException(status_code=403, detail="账号已被平台限制投递，请联系客服")
+
+    # 公安备案合规要求：未经实名与学历认证的教员不可投递（材料经人工审核通过后解锁）
+    # TEACHER_VERIFY_GATE 开关供测试环境关闭（既有用例大批量依赖 API 注册教员直接投递）
+    if settings.TEACHER_VERIFY_GATE and teacher.verify_status != "approved":
+        raise HTTPException(
+            status_code=403,
+            detail="教员尚未完成实名与学历认证，请在个人中心「认证中心」提交材料并通过审核",
+        )
 
     # 检查订单是否可投递
     order = await db.get(Order, order_id)

@@ -7,6 +7,7 @@ import string
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +41,7 @@ from models.schemas import (
     OwnerTenantRankItem,
     TeacherAdminItem,
     TeacherBanRequest,
+    TeacherVerificationReviewRequest,
     TenantAdminResponse,
     TenantCreateRequest,
     TenantRoiSummary,
@@ -48,6 +50,7 @@ from models.schemas import (
 from services.auth import hash_password_async
 from services.credit import teacher_credit_map
 from services.tenant_lifecycle import delete_teacher_cascade, delete_tenant_cascade
+from services.verify_materials import verify_file
 from utils.clock import utcnow
 from utils.db import rowcount
 
@@ -495,6 +498,9 @@ async def _collect_my_teachers(
             applications_total=int(apps_total),
             last_applied_at=last_applied,
             is_blacklisted=teacher.id in blacklisted_ids,
+            verify_status=teacher.verify_status,
+            verify_reject_reason=teacher.verify_reject_reason,
+            verified_at=teacher.verified_at,
             completed_count=credit.get("completed_count", 0),
             violation_count=credit.get("violation_count", 0),
             avg_rating=credit.get("avg_rating"),
@@ -717,5 +723,86 @@ async def set_teacher_banned(
         # 复用改密的 token 失效机制：封禁前签发的 token 一并作废，
         # 防止被封教员在 72h token 有效期内继续解锁家长联系方式
         teacher.token_valid_after = utcnow()
+    await db.flush()
+    return teacher
+
+
+@router.get("/teachers/{teacher_id}/verification/materials/{kind}")
+async def read_teacher_verification_material(
+    teacher_id: int,
+    kind: str,
+    payload=Depends(require_role("tenant_admin", "super_admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """中介端：查看与本租户有投递关联的教员认证材料原图
+    （身份证人像面 / 学生证或学信网报告 / 手持照）。鉴权不暴露静态路径。"""
+    if kind not in {"id_card", "student_cert", "handheld"}:
+        raise HTTPException(status_code=404, detail="材料不存在")
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="教员不存在")
+    if payload.role != "super_admin":
+        linked = await db.scalar(
+            select(Application.id).where(
+                Application.teacher_id == teacher_id,
+                Application.tenant_id == payload.tenant_id,
+            )
+        )
+        if not linked:
+            raise HTTPException(status_code=404, detail="教员不存在")
+    path = {
+        "id_card": teacher.id_card_path,
+        "student_cert": teacher.student_cert_path,
+        "handheld": teacher.handheld_path,
+    }[kind]
+    if not path:
+        raise HTTPException(status_code=404, detail="该材料尚未上传")
+    target = verify_file(path)
+    media_type = (
+        "image/png"
+        if target.suffix == ".png"
+        else "image/webp"
+        if target.suffix == ".webp"
+        else "image/jpeg"
+    )
+    return FileResponse(target, media_type=media_type)
+
+
+@router.patch("/teachers/{teacher_id}/verification", response_model=TeacherAdminItem)
+async def review_teacher_verification(
+    teacher_id: int,
+    body: TeacherVerificationReviewRequest,
+    payload=Depends(require_role("tenant_admin", "super_admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """中介端：人工审核教员认证材料（公安备案合规：未经核验的学校/学历不得采信与展示）。
+    权限=本租户（教员须与本租户有投递关联）或超管旁路。
+
+    approve → verify_status=approved + verified_at，教员解锁投递、对外展示认证标识；
+    reject → verify_status=rejected + 驳回原因，教员可修改材料后重新提交。"""
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="教员不存在")
+    if payload.role != "super_admin":
+        linked = await db.scalar(
+            select(Application.id).where(
+                Application.teacher_id == teacher_id,
+                Application.tenant_id == payload.tenant_id,
+            )
+        )
+        if not linked:
+            raise HTTPException(status_code=404, detail="教员不存在")
+    if not teacher.id_card_path or not teacher.student_cert_path:
+        raise HTTPException(status_code=409, detail="该教员尚未提交完整认证材料，无法审核")
+
+    if body.action == "approve":
+        teacher.verify_status = "approved"
+        teacher.verify_reject_reason = None
+        teacher.verified_at = utcnow()
+    else:
+        if not (body.reason or "").strip():
+            raise HTTPException(status_code=422, detail="驳回必须填写原因，供教员修改材料")
+        teacher.verify_status = "rejected"
+        teacher.verify_reject_reason = body.reason.strip()[:200]
     await db.flush()
     return teacher

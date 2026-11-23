@@ -152,6 +152,21 @@ class Teacher(Base):
     home_area: Mapped[str | None] = mapped_column(
         String(100), comment="常驻地描述（如：成都·武侯区），用于展示与地理编码"
     )
+    verify_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        server_default="none",
+        comment="认证状态：none 未提交 / pending 待审核 / approved 已认证 / rejected 已驳回",
+    )
+    verify_reject_reason: Mapped[str | None] = mapped_column(String(200), comment="驳回原因")
+    id_card_path: Mapped[str | None] = mapped_column(String(120), comment="身份证人像面存储名")
+    student_cert_path: Mapped[str | None] = mapped_column(
+        String(120), comment="学生证/学信网验证报告存储名"
+    )
+    handheld_path: Mapped[str | None] = mapped_column(String(120), comment="手持身份证照存储名")
+    verified_at: Mapped[datetime.datetime | None] = mapped_column(
+        TIMESTAMP, nullable=True, comment="人工审核通过时间"
+    )
     created_at: Mapped[datetime.datetime | None] = mapped_column(
         TIMESTAMP, server_default=func.current_timestamp()
     )

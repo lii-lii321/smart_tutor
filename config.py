@@ -115,6 +115,10 @@ class Settings(BaseSettings):
 
     # 收款凭证存储目录（services/receipts.py）：compose 生产建议挂卷持久化
     RECEIPT_DIR: str = "data/receipts"
+    # 教员认证材料（身份证/学生证/手持照）：与收款凭证同构的本地盘存储
+    VERIFY_DIR: str = "data/verify"
+    # 投递前是否强制实名与学历认证（公安备案合规）：测试环境经 conftest 置 false 以免既有用例全量被拦
+    TEACHER_VERIFY_GATE: bool = True
 
     # 家长 PII 静态加密密钥（ADR-0005，services/pii_crypto.py）：base64 编码的 32 字节，
     # scripts/generate_secrets.py 生成。生产强制；DEV_MODE 未配置时明文直存（开发零感知）

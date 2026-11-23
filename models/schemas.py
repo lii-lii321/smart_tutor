@@ -80,6 +80,9 @@ class TeacherResponse(BaseModel):
     lng: float | None = None
     lat: float | None = None
     home_area: str | None = None
+    # 认证状态：none 未提交 / pending 待审核 / approved 已认证 / rejected 已驳回
+    verify_status: str = "none"
+    verify_reject_reason: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -287,6 +290,10 @@ class TeacherAdminItem(BaseModel):
     major: str | None
     grade: str | None
     is_banned: bool
+    # 实名与学历认证（公安备案合规：未经核验的学校/学历不得采信与展示）
+    verify_status: str = "none"
+    verify_reject_reason: str | None = None
+    verified_at: datetime.datetime | None = None
     created_at: datetime.datetime
 
     model_config = {"from_attributes": True}
@@ -294,6 +301,13 @@ class TeacherAdminItem(BaseModel):
 
 class TeacherBanRequest(BaseModel):
     is_banned: bool
+
+
+class TeacherVerificationReviewRequest(BaseModel):
+    """老板端人工审核教员认证材料：approve 通过并点亮认证标识；reject 驳回并附原因。"""
+
+    action: str = Field(..., pattern="^(approve|reject)$")
+    reason: str | None = Field(None, max_length=200)
 
 
 class DemoCountsResponse(BaseModel):
@@ -790,6 +804,9 @@ class MyTeacherItem(BaseModel):
     violation_count: int
     avg_rating: float | None = None
     is_blacklisted: bool = False
+    verify_status: str = "none"
+    verify_reject_reason: str | None = None
+    verified_at: datetime.datetime | None = None
     last_applied_at: datetime.datetime | None = None
 
 

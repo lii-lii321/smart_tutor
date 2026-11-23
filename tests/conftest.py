@@ -26,6 +26,8 @@ os.environ.setdefault("DEV_MODE", "true")
 os.environ.setdefault("AUTO_CREATE_SCHEMA", "false")
 os.environ.setdefault("JWT_SECRET", "conftest-default-secret-0123456789abcdef")
 os.environ.setdefault("OWNER_ACCESS_CODE", "conftest-boss-code")
+# 认证门控默认关闭：既有用例依赖 API 注册教员直接投递；认证专项用例自行打开
+os.environ.setdefault("TEACHER_VERIFY_GATE", "false")
 # 环境变量置空覆盖本地 .env：防止订单导入的 BackgroundTasks 钩子在测试里发真实
 # Embedding 请求（语义索引相关用例自行 monkeypatch services 层函数）
 os.environ.setdefault("EMBEDDING_API_KEY", "")
@@ -71,6 +73,8 @@ async def make_teacher(session, openid: str, *, phone: str | None = None, name: 
         wechat_id=f"wx_{openid}",
         school="测试大学",
         is_985_211=True,
+        # 测试教员默认已认证：认证闭环本身由 test_teacher_verification 专项覆盖
+        verify_status="approved",
     )
     session.add(teacher)
     await session.flush()
