@@ -1,4 +1,5 @@
 from services.parser import (
+    _clamp_price_text,
     _extract_base_price,
     _parse_labeled_orders,
     _pricing_ambiguities,
@@ -102,6 +103,24 @@ def test_extract_base_price_range_takes_mean():
     # 单值行为不变
     assert _extract_base_price("80元/小时", lesson_hours=1) == 80
     assert _extract_base_price("90/h", lesson_hours=2) == 180
+
+
+def test_clamp_price_text_extracts_salary_segment():
+    """回归锚（2026-11-23 生产实测）：AI 偶发把【备注】长文塞进薪资段，price_total
+    超 50 字符导致批量导入 422。收口策略：优先抽取含价格语义的行（保留单位与
+    金额），兜底硬截断——保证 ≤50 且单价识别不受损。"""
+    long_text = (
+        "宏帆八中高二女生，这学期成绩波动大，年级100多名～近1000名。"
+        "上课主要做练习题、查漏补缺。薪资待遇：60元/小时"
+    )
+    clamped = _clamp_price_text(long_text)
+    assert len(clamped) <= 50
+    assert "60元/小时" in clamped
+    # 短文本原样保留
+    assert _clamp_price_text("60元/小时", 50) == "60元/小时"
+    # 无价格语义的长文兜底硬截断
+    garbage = "这学期成绩波动大，年级100多名～近1000名，望周知" * 3
+    assert len(_clamp_price_text(garbage)) == 50
 
 
 def test_parse_labeled_chengdu_tutor_order():

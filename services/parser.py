@@ -942,6 +942,25 @@ CITY_CENTERS: dict[str, tuple[float, float]] = {
 _GEOCODE_MAX_DISTANCE_KM = 100.0
 
 
+_PRICE_HINT_RE = re.compile(r"(元|/h|/次|/小时|价格|薪水|薪资|待遇|待定|自带价)", re.IGNORECASE)
+
+
+def _clamp_price_text(text: str, limit: int = 50) -> str:
+    """课酬原文收口到 50 字符（DB String(50) 与批量导入接口上限）。
+
+    AI 偶发把【备注】长文塞进薪资段：超长时优先抽取含价格语义的片段
+    （数字+元//h//次/小时/待定价等关键词所在行），兜底硬截断；抽取的
+    片段本身含价格单位，不影响 _extract_base_price 的单价识别。"""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    for seg in re.split(r"[，,。；;\n\r]+", text):
+        seg = seg.strip()
+        if seg and _PRICE_HINT_RE.search(seg):
+            return seg[:limit]
+    return text[:limit]
+
+
 def _pricing_ambiguities(text: str) -> list[str]:
     """课酬歧义检测（确定性正则，不依赖 AI 自觉）：命中项写进 missing_fields 并
     强制待定价——机器不确定时把不确定带到人面前，而不是静默拍板。
@@ -1126,7 +1145,7 @@ async def parse_wechat_batch(
     for idx, (item, is_online) in enumerate(valid_items):
         # 服务端重新计算 base_price（不依赖 AI 做数学）
         lesson_hours = item.get("lesson_hours", 2) or 2
-        price_total = item.get("price_total", "") or ""
+        price_total = _clamp_price_text(item.get("price_total", "") or "")
         server_base_price = _extract_base_price(price_total, lesson_hours)
 
         anchor_city = _detect_city(item["address"]) or city_hint
