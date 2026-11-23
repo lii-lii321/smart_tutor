@@ -55,6 +55,7 @@ declare module 'vue' {
     TodoCard: typeof import('./src/components/business/TodoCard.vue')['default']
     TrialFailedPopup: typeof import('./src/components/admin/TrialFailedPopup.vue')['default']
     VanActionSheet: typeof import('vant/es')['ActionSheet']
+    VanButton: typeof import('vant/es')['Button']
     VanCell: typeof import('vant/es')['Cell']
     VanCellGroup: typeof import('vant/es')['CellGroup']
     VanCheckbox: typeof import('vant/es')['Checkbox']
@@ -80,5 +81,7 @@ declare module 'vue' {
     VanTabbarItem: typeof import('vant/es')['TabbarItem']
     VanTabs: typeof import('vant/es')['Tabs']
     VanTag: typeof import('vant/es')['Tag']
+    VanUploader: typeof import('vant/es')['Uploader']
+    VerificationCenter: typeof import('./src/components/teacher/VerificationCenter.vue')['default']
   }
 }
