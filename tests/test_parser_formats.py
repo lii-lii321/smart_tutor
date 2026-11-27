@@ -3,6 +3,7 @@ from services.parser import (
     _extract_base_price,
     _parse_labeled_orders,
     _pricing_ambiguities,
+    _resolve_item_raw_text,
     extract_order_block,
     parse_wechat_batch,
 )
@@ -121,6 +122,28 @@ def test_clamp_price_text_extracts_salary_segment():
     # 无价格语义的长文兜底硬截断
     garbage = "这学期成绩波动大，年级100多名～近1000名，望周知" * 3
     assert len(_clamp_price_text(garbage)) == 50
+
+
+def test_resolve_item_raw_text_caps_and_prefers_own_block():
+    """回归锚（2026-11-27 生产实测）：大段多单消息 AI 解析后，单条 raw_text
+    回退整段导致超 5000 字符、批量创建 422。修正后：优先按编号裁出本单块，
+    裁不出才兜底截断 5000；AI 自带单条短原文原样保留。"""
+    other = "✨✨2026112604\n【学生年级】：四年级\n【薪水】：60-80/h\n" * 40
+    own_block = "yxj26112705\n【学生年级】：初三\n【薪水】：90/h"
+    chunk = other + "\n" + own_block
+
+    # AI 未给单条原文：按编号裁出本单块（不再整段回填）
+    out = _resolve_item_raw_text({"raw_id": "yxj26112705"}, chunk)
+    assert len(out) <= 5000
+    assert "初三" in out and "四年级" not in out
+
+    # 无编号（如回收单）：兜底截断 5000
+    no_id = _resolve_item_raw_text({"raw_id": "RECY-1"}, chunk)
+    assert len(no_id) <= 5000
+
+    # AI 自带单条短原文：原样保留
+    same = _resolve_item_raw_text({"raw_id": "X1", "raw_text": own_block}, chunk)
+    assert same == own_block
 
 
 def test_parse_labeled_chengdu_tutor_order():

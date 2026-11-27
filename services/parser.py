@@ -945,6 +945,23 @@ _GEOCODE_MAX_DISTANCE_KM = 100.0
 _PRICE_HINT_RE = re.compile(r"(元|/h|/次|/小时|价格|薪水|薪资|待遇|待定|自带价)", re.IGNORECASE)
 
 
+def _resolve_item_raw_text(item: dict, chunk_text: str, limit: int = 5000) -> str:
+    """单条订单的原文回填（DB/接口上限 5000 字符）。
+
+    AI 解析大段多单消息时可能不给单条原文——此前回退用整段粘贴文本，几十单
+    聚合一来单条 raw_text 轻松破 5000（2026-11-27 生产实测 items.4 超限 422）。
+    修正：优先 AI 给的单条原文；缺失或超限时按编号从整段裁出本单块
+    （extract_order_block，存量修复同款裁切），仍失败才兜底硬截 5000。"""
+    own = str(item.get("raw_text") or "").strip()
+    raw_id = str(item.get("raw_id") or "")
+    source = own or chunk_text
+    if not own or len(source) > limit - 1:
+        block = extract_order_block(source, raw_id) if raw_id else None
+        if block and block.strip():
+            source = block
+    return source[:limit]
+
+
 def _clamp_price_text(text: str, limit: int = 50) -> str:
     """课酬原文收口到 50 字符（DB String(50) 与批量导入接口上限）。
 
@@ -1211,7 +1228,7 @@ async def parse_wechat_batch(
         results.append(
             {
                 "raw_id": item["raw_id"],
-                "raw_text": item.get("raw_text") or raw_text,
+                "raw_text": _resolve_item_raw_text(item, raw_text),
                 "grade_subject": item["grade_subject"],
                 "requirements": item.get("requirements", ""),
                 "price_total": item.get("price_total", "待定"),
