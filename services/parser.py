@@ -945,6 +945,28 @@ _GEOCODE_MAX_DISTANCE_KM = 100.0
 _PRICE_HINT_RE = re.compile(r"(元|/h|/次|/小时|价格|薪水|薪资|待遇|待定|自带价)", re.IGNORECASE)
 
 
+def _assign_raw_texts_by_id_positions(items: list[dict], chunk: str) -> None:
+    """AI 解析后逐单回填原文：按单号在整段中的出现位置确定性切分——
+    本单原文 = 自己单号的位置 → 下一个单号的位置。单与单零污染。
+
+    单号在整段中找不到的条目（AI 兜底号/无编号回收单）：标记整段待兜底，
+    由装配段的 _resolve_item_raw_text 硬截 5000（罕见路径）。"""
+    positions: list[tuple[int, dict]] = []
+    for item in items:
+        raw_id = str(item.get("raw_id") or "")
+        pos = chunk.find(raw_id) if raw_id else -1
+        if pos >= 0:
+            positions.append((pos, item))
+        else:
+            # 定位不到（AI 兜底号/无编号单）：保留所属段——多段场景绝不回退整批文本
+            item["raw_text"] = chunk
+
+    positions.sort(key=lambda pair: pair[0])
+    for idx, (pos, item) in enumerate(positions):
+        end = positions[idx + 1][0] if idx + 1 < len(positions) else len(chunk)
+        item["raw_text"] = chunk[pos:end].strip()
+
+
 def _resolve_item_raw_text(item: dict, chunk_text: str, limit: int = 5000) -> str:
     """单条订单的原文回填（DB/接口上限 5000 字符）。
 
@@ -1057,11 +1079,10 @@ async def parse_wechat_batch(
             # 段级容错的逐条提示（回补/跳过）随响应透出，中介知道哪些单动了手脚
             outcome_items, outcome_notes = outcome
             segment_notes.extend(f"第 {index} 段：{note}" for note in outcome_notes)
-            # AI 条目不会自带原文：逐单截取自己那块（按单号定位）。
-            # 段内可能含多单，直接用整段会把其他订单的联系方式/要求带给本单教员；
-            # 单号定位失败（如 ITEM-01 兜底号）才回退整段
-            for item in outcome_items:
-                item["raw_text"] = extract_order_block(chunk, item.get("raw_id") or "") or chunk
+            # AI 条目不会自带原文：按单号位置确定性切分——每个单号从它出现的位置
+            # 切到下一个单号，单与单之间互不污染（2026-11-27 小林老师大段多单实测：
+            # 逐单裁块失败回退整段，一段 5000 字混进十几家订单，用户投诉体验崩坏）
+            _assign_raw_texts_by_id_positions(outcome_items, chunk)
             parsed.extend(outcome_items)
 
         if errors and parsed:

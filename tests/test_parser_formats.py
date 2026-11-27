@@ -1,4 +1,5 @@
 from services.parser import (
+    _assign_raw_texts_by_id_positions,
     _clamp_price_text,
     _extract_base_price,
     _parse_labeled_orders,
@@ -144,6 +145,26 @@ def test_resolve_item_raw_text_caps_and_prefers_own_block():
     # AI 自带单条短原文：原样保留
     same = _resolve_item_raw_text({"raw_id": "X1", "raw_text": own_block}, chunk)
     assert same == own_block
+
+
+def test_assign_raw_texts_by_id_positions_zero_cross_contamination():
+    """回归锚（2026-11-27 小林老师大段多单实测）：AI 裁块失败回退整段，单条
+    原文混入十几家订单。按单号位置确定性切分：本单原文 = 自己单号 → 下一单号，
+    单与单零污染；定位不到的条目交由装配段兜底。"""
+    items = [
+        {"raw_id": "CDY2026881"},
+        {"raw_id": "CDY2026982"},
+        {"raw_id": "AI-兜底号-1"},
+    ]
+    chunk = (
+        "【编号】：CDY2026881\n【家庭地址】：青羊区凯德风尚\n【薪资】：80一小时\n"
+        "【编号】：CDY2026982\n【家庭地址】：成华区华润二十四城\n【薪资】：120两小时\n"
+    )
+    _assign_raw_texts_by_id_positions(items, chunk)
+    assert "凯德风尚" in items[0]["raw_text"] and "华润二十四城" not in items[0]["raw_text"]
+    assert "华润二十四城" in items[1]["raw_text"] and "凯德风尚" not in items[1]["raw_text"]
+    # 定位不到的兜底号：保留所属段（绝不回退整批文本，防交叉泄露）
+    assert items[2]["raw_text"] == chunk
 
 
 def test_parse_labeled_chengdu_tutor_order():
