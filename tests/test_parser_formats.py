@@ -167,6 +167,48 @@ def test_assign_raw_texts_by_id_positions_zero_cross_contamination():
     assert items[2]["raw_text"] == chunk
 
 
+def test_bracketed_code_label_cdy_format_parses():
+    """回归锚（2026-11-27 小林老师格式实测）：【编号】：CDY2026xxx 括号变体此前
+    不被识别为块边界——大段多单合并成一块、轻量 0 解析全甩 AI 且 AI 欠提取
+    （44 单只出 12）。边界识别扩展 + 标签变体（家庭地址/学生性别/学生水平）
+    补齐后，该格式纯轻量即可完整出单。"""
+    sample = (
+        "成都二\n"
+        "【编号】：CDY202611168\n"
+        "【家庭地址】：川大望江校区竹林村\n"
+        "【学生年级】：初二\n"
+        "【学生性别】：女\n"
+        "【辅导科目】：英语\n"
+        "【上课次数】：每周2次\n"
+        "【上课时间】：周3、4、5下午和晚上都行\n"
+        "【老师性别】：女老师\n"
+        "【老师要求】：#望江校区的老师\n"
+        "【薪资】：160两小时\n"
+        "\n"
+        "【编号】: CDY20269124\n"
+        "【家庭地址】：青羊区百卉路21号\n"
+        "【学生年级】：五年级\n"
+        "【学生性别】：女\n"
+        "【辅导科目】：数学\n"
+        "【上课次数】：每周2次\n"
+        "【上课时间】：每周五晚上、周末\n"
+        "【老师性别】：女老师\n"
+        "【老师要求】：#92优先，#师范优先\n"
+        "【薪资】：140～150两小时\n"
+    )
+    parsed, failed = _parse_labeled_orders(sample, "通用解析")
+    assert failed == []
+    assert len(parsed) == 2, [p["raw_id"] for p in parsed]
+    by_id = {p["raw_id"]: p for p in parsed}
+    assert by_id["CDY202611168"]["grade_subject"] == "初二 英语"
+    assert by_id["CDY202611168"]["base_price"] == 160.0
+    assert by_id["CDY20269124"]["grade_subject"] == "五年级 数学"
+    assert by_id["CDY20269124"]["price_total"] == "140～150两小时"
+    # 互不污染
+    assert "青羊区" not in by_id["CDY202611168"]["raw_text"]
+    assert "川大望江" not in by_id["CDY20269124"]["raw_text"]
+
+
 def test_parse_labeled_chengdu_tutor_order():
     raw_text = """
 💎【成都家教000001】

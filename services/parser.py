@@ -66,6 +66,7 @@ ORDER_LABELS = {
         "辅导地点",
         "上课地址",
         "小区地址",
+        "家庭地址",
     ),
     "grade": (
         "年级性别",
@@ -78,6 +79,7 @@ ORDER_LABELS = {
         "孩子年级",
         "年级/性别",
         "学生年级性别",
+        "学生性别",
     ),
     "subject": (
         "辅导的科目及情况",
@@ -101,6 +103,9 @@ ORDER_LABELS = {
         "要求",
         "老师条件",
         "教员条件",
+        "学员情况",
+        "学生情况",
+        "学生水平",
     ),
     "time": (
         "上课时间安排",
@@ -154,6 +159,7 @@ def _normalize_price_text(price_total: str) -> str:
     text = str(price_total).strip().replace("元", " ")
     text = text.replace("每小时", " /1小时")
     text = text.replace("半个小时", " 0.5小时").replace("半小时", " 0.5小时")
+    text = text.replace("两个小时", " 2小时").replace("两小时", " 2小时")
     text = text.replace("一个小时", " 1小时").replace("一小时", " 1小时")
     for ch in _PRICE_DASH_VARIANTS:
         text = text.replace(ch, "-")
@@ -351,6 +357,21 @@ def _code_label_line(line: str) -> str | None:
     "编号：xxx，编号：yyy"同行多编号不切（该行是摘要体，交给 AI 语义切）。
     返回编号值；非编号行返回 None。"""
     stripped = line.strip()
+    # 【编号】：xxx 括号变体（2026-11-27 小林老师格式实测）：剥掉外层括号后同规则判定
+    bracketed = re.match(r"^【([^】]*)】\s*[:：]?\s*(.*)$", stripped)
+    if bracketed:
+        label, value = bracketed.group(1).strip(), bracketed.group(2).strip()
+        if re.fullmatch(r"编\s*号", label):
+            match = re.match(r"(.+)$", value)
+            if match:
+                inner = match.group(1).strip()
+                if re.search(r"[，,、/]", inner) or len(re.sub(r"\s+", "", inner)) > 30:
+                    return None
+                if not re.search(r"\d{4,}", inner):
+                    return None
+                cleaned = re.sub(r"^[^\w一-龥]+|[^\w一-龥]+$", "", inner)
+                return _clean_order_id(cleaned) or None
+        return None
     match = re.match(r"^编\s*号\s*[:：]\s*(.+)$", stripped)
     if not match:
         return None
