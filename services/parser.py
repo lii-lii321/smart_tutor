@@ -365,6 +365,9 @@ def _code_label_line(line: str) -> str | None:
             match = re.match(r"(.+)$", value)
             if match:
                 inner = match.group(1).strip()
+                # 行内 # 注释是元标记（#寒假预定/#月薪单），逗号注释曾把整行判成
+                # 多编号行而丢块边界，正文并进上一单（2026-11-27 CDY20261111 实测）
+                inner = re.split(r"[#＃]", inner, maxsplit=1)[0].strip()
                 if re.search(r"[，,、/]", inner) or len(re.sub(r"\s+", "", inner)) > 30:
                     return None
                 if not re.search(r"\d{4,}", inner):
@@ -376,6 +379,7 @@ def _code_label_line(line: str) -> str | None:
     if not match:
         return None
     value = match.group(1).strip()
+    value = re.split(r"[#＃]", value, maxsplit=1)[0].strip()
     # 同行多编号（顿号/逗号/空格分隔）不作为独立块边界
     if re.search(r"[，,、/]", value) or len(re.sub(r"\s+", "", value)) > 30:
         return None
@@ -776,6 +780,11 @@ def _validate_and_parse(
             item["price_total"] = "待定"
         if not item.get("raw_id"):
             item["raw_id"] = f"ITEM-{i + 1:02d}"
+            # 占位编号必须让中介知道是机器生成的，否则归档/成交按编号对不上时无从排查
+            notes.append(
+                f"第 {i + 1} 条订单原文无编号，已生成占位编号 {item['raw_id']}，"
+                "建议在编辑中改为真实编号"
+            )
         item.setdefault("parser_source", source_profile)
         item.setdefault("parser_confidence", "ai")
         item.setdefault("missing_fields", [])
@@ -856,6 +865,28 @@ async def geocode_address(
         except Exception:
             pass
     return result
+
+
+# 个人 Key 地理编码 QPS=3：Semaphore(2) 只限"同时在飞"，短地址响应快时实际
+# 发起频率仍可冲到 6+ QPS 触发限流（2026-11-27 36 单批量实测 25 单静默失败
+# 落 0,0 坏点）。发起间隔门阀把节奏压在 2.5 QPS 以内
+_GEOCODE_MIN_INTERVAL_S = 0.40
+_GEOCODE_RETRY_DELAY_S = 0.80
+_geocode_gate = asyncio.Lock()
+_geocode_last_start = 0.0
+
+
+async def _paced_geocode(
+    address: str, client: httpx.AsyncClient, city: str | None
+) -> tuple[float, float] | None:
+    global _geocode_last_start
+    async with _geocode_gate:
+        loop = asyncio.get_running_loop()
+        wait = _GEOCODE_MIN_INTERVAL_S - (loop.time() - _geocode_last_start)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _geocode_last_start = loop.time()
+    return await geocode_address(address, client=client, city=city)
 
 
 def _fallback_chengdu_coords(address: str) -> tuple[float, float] | None:
@@ -1043,6 +1074,15 @@ def _detect_city(address: str) -> str | None:
     return None
 
 
+def _resolve_city_hint(city_hint: str | None, raw_text: str) -> str | None:
+    """租户未填城市时从整段原文探测（群分区标题"成都一/成都二"自带城市线索）。
+    生产实测：租户 city 为 NULL 时整批地址无城市锚，编码全国乱配 + 兜底链
+    全部失效，订单成片落 0,0 坏点或飞点（2026-11-27 小林老师批量实测）。"""
+    if city_hint:
+        return city_hint
+    return _detect_city(raw_text)
+
+
 async def parse_wechat_batch(
     raw_text: str, city_hint: str | None = None
 ) -> tuple[list[dict], list[str]]:
@@ -1058,6 +1098,7 @@ async def parse_wechat_batch(
     以它锚定；编码结果偏离该城市中心超阈值时整单拒绝（防地图/推荐被外地坐标污染）。
     """
     source_profile = _detect_source_profile(raw_text)
+    city_hint = _resolve_city_hint(city_hint, raw_text)
     parsed, failed_blocks = _parse_labeled_orders(raw_text, source_profile)
     if len(parsed) == 1 and _looks_like_multi_order(raw_text):
         # 无头多单粘贴：轻量解析按"首标签匹配"会把多单合并成一条，结果不可信，
@@ -1169,10 +1210,9 @@ async def parse_wechat_batch(
                 item["address"] = f"{city_hint}市{item['address']}"
         valid_items.append((item, is_online))
 
-    # 地理编码并发化：限流并发调用高德并复用同一连接池，大批量粘贴不再逐单串行等待；
+    # 地理编码并发化：复用同一连接池 + 发起间隔门阀（_paced_geocode）+ 失败退避
+    # 重试，大批量粘贴不再逐单串行等待，也不触发个人 Key 的 3 QPS 限流；
     # 单条失败不影响其他条目（与旧逐单 try/except 语义一致，失败走城市锚定兜底坐标）。
-    # 并发压在 2：个人开发者 Key 的地理编码 QPS 配额为 3，更高并发会触发限流
-    # 导致同一地址时而命中时而落到区县兜底（2026-09 真实数据实测）
     coords_map: dict[int, tuple[float, float] | None] = {}
     geocode_targets = [(idx, item) for idx, (item, online) in enumerate(valid_items) if not online]
     if geocode_targets:
@@ -1183,9 +1223,12 @@ async def parse_wechat_batch(
         ) -> tuple[int, tuple[float, float] | None]:
             async with sem:
                 try:
-                    return index, await geocode_address(
-                        address, client=geocode_client, city=anchor_city
-                    )
+                    first = await _paced_geocode(address, geocode_client, anchor_city)
+                    if first is not None:
+                        return index, first
+                    # 限流/抖动失败静默变 None 会把订单推成 0,0 坏点：退避后重试一次
+                    await asyncio.sleep(_GEOCODE_RETRY_DELAY_S)
+                    return index, await _paced_geocode(address, geocode_client, anchor_city)
                 except Exception:
                     return index, None
 

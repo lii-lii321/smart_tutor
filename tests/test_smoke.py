@@ -124,7 +124,9 @@ def test_parser_validate():
     items, notes = _validate_and_parse(raw)
     assert len(items) == 1
     assert items[0]["grade_subject"] == "初三数学"
-    assert notes == []
+    # 无编号条目会生成占位编号并随 notes 提示中介（2026-11-27 回收单 ITEM-01 实测）
+    assert items[0]["raw_id"] == "ITEM-01"
+    assert any("占位编号" in n for n in notes)
 
     # dict 解包
     raw2 = '{"orders": [{"grade_subject": "高三英语", "base_price": 260.0, "address": "成都金牛"}]}'

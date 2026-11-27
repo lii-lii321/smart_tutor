@@ -1,9 +1,11 @@
 from services.parser import (
     _assign_raw_texts_by_id_positions,
     _clamp_price_text,
+    _code_label_line,
     _extract_base_price,
     _parse_labeled_orders,
     _pricing_ambiguities,
+    _resolve_city_hint,
     _resolve_item_raw_text,
     extract_order_block,
     parse_wechat_batch,
@@ -771,3 +773,47 @@ def test_book_title_bracket_family_orders_parse():
     assert orders[0]["raw_id"].startswith("26091354") or "26091354" in orders[0]["raw_id"]
     assert "泡桐树街" in orders[0]["address"]
     assert orders[0]["grade_subject"].startswith("新三年级")
+
+
+def test_code_label_line_with_inline_hash_comment_is_boundary():
+    """回归锚（2026-11-27 CDY20261111 丢单实测）：编号行内嵌 # 注释（#寒假预定，
+    放假前试课确定）带逗号，整行曾被判成"同行多编号"而丢失块边界——正文并进
+    上一单、整单静默消失。# 注释是元标记，截断后再做判定。"""
+    assert _code_label_line("【编号】：CDY20261111#寒假预定，放假前试课确定") == "CDY20261111"
+    assert _code_label_line("编号：HS2026112701#加急单") == "HS2026112701"
+    # 真同行多编号仍不作为边界
+    assert _code_label_line("编号：CDY20261111，编号：CDY20261112") is None
+    # 无数字的编号行仍拒绝
+    assert _code_label_line("【编号】：见群公告") is None
+
+
+def test_parse_labeled_orders_keeps_hash_commented_order_as_own_block():
+    """端到端锚：# 注释编号单必须独立成块，且不污染相邻单原文。"""
+    sample = (
+        "【编号】：CDY2026982\n"
+        "【家庭地址】：成华区华润二十四城柒公馆\n"
+        "【学生年级】：四年级\n"
+        "【辅导科目】：英语口语\n"
+        "【薪资】：120两小时\n"
+        "\n"
+        "【编号】：CDY20261111#寒假预定，放假前试课确定\n"
+        "【家庭地址】：成华区青龙场首开中环云樾北地块\n"
+        "【学生年级】：初三\n"
+        "【辅导科目】：物理\n"
+        "【薪资】：150～160两小时\n"
+    )
+    parsed, failed = _parse_labeled_orders(sample, "通用解析")
+    assert failed == []
+    ids = [p["raw_id"] for p in parsed]
+    assert ids == ["CDY2026982", "CDY20261111"], ids
+    assert "青龙场" not in (extract_order_block(sample, "CDY2026982") or "")
+    assert "寒假预定" in (extract_order_block(sample, "CDY20261111") or "")
+
+
+def test_resolve_city_hint_falls_back_to_text_detection():
+    """回归锚（2026-11-27 坐标事故实测）：租户 city 为 NULL 时整批地址无城市锚，
+    编码全国乱配（成华区地址配到广西）+ 兜底链失效，25 单落 0,0。文本自带的
+    城市线索（群分区标题"成都一/成都二"）应兜住城市锚。"""
+    assert _resolve_city_hint(None, "成都一\n【编号】：CDY2026881\n【家庭地址】：青羊区凯德风尚") == "成都"
+    assert _resolve_city_hint("上海", "成都一\n随便什么地址") == "上海"
+    assert _resolve_city_hint(None, "【编号】：CDY2026881\n【家庭地址】：青羊区凯德风尚") is None
