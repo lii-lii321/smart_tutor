@@ -75,27 +75,29 @@ cat backup_2026-09-06.sql | docker compose exec -T db sh -c 'mysql -uroot -p"$MY
 
 ```bash
 # 1) 发布前手动备份一次（回滚的生命线）
-docker compose exec db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" smart_tutor' > backup_before_release_$(date +%F-%H%M).sql
+docker compose --env-file .env.production exec db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" smart_tutor' > backup_before_release_$(date +%F-%H%M).sql
 
 # 2) 构建前必须先停 api/scheduler（2G 机红线：vite/pip 构建内存峰值与常驻容器
 #    挤压会整机交换抖动到 SSH 无响应——2026-10-27 与 2026-11-07 两次实测，
 #    后者因跳过本步导致强制重启）。
-docker compose stop api scheduler
+docker compose --env-file .env.production stop api scheduler
 
 # 3) 构建并替换容器（scheduler 与 api 同镜像，代码变更必须一并重建）
-docker compose up -d --build api scheduler web
+docker compose --env-file .env.production up -d --build api scheduler web
 
 # 4) 新版本带数据库迁移时执行（已执行过则幂等，重复运行安全）
-docker compose exec api alembic upgrade head
+docker compose --env-file .env.production exec api alembic upgrade head
 
 # 5) 上线预检（红线/迁移到位/Redis/第三方 Key/日志目录，只读体检）
-docker compose exec api python scripts/preflight.py
+docker compose --env-file .env.production exec api python scripts/preflight.py
 
 # 6) 验证
 curl -fsS http://127.0.0.1/health && docker compose logs --tail=50 api
 ```
 
 要点：
+- **每条 compose 命令必须带 `--env-file .env.production`**（漏带时变量插值直接报错，
+  stop/up 实际都没执行，容器状态输出会让人误以为已停止——2026-11-27 发版实录）。
 - 本仓库的迁移全部是加列/加表/加索引/扩展枚举（只增不删），旧代码读新 schema 兼容，
   因此第 2、3 步的顺序颠倒不会造成停机；但两步应连续执行，中间不要停顿太久。
 - `alembic check` 可在发布前本地验证模型与迁移是否漂移（CI 也会自动执行）。
