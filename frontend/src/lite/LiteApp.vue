@@ -152,7 +152,8 @@ async function switchView(view: "map" | "list") {
   }
 }
 
-watch(orders, () => void renderMapMarkers());
+// 筛选/刷新只差量更新图钉，不重拟合视野：200+ 单 setFitView 全量算界既卡又让地图跳走
+watch(orders, () => void renderMapMarkers(false));
 
 // ── 定位（唯一距离参照来源；HTTP 环境浏览器不开放定位 API）──
 async function locateAndMeasure() {
@@ -203,7 +204,7 @@ function dismissFocused() {
 
 async function refresh() {
   await lite.load();
-  await renderMapMarkers();
+  await renderMapMarkers(false);
 }
 
 onMounted(async () => {

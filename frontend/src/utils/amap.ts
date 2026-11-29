@@ -65,7 +65,6 @@ function buildOrderMarkerContent(label: string): HTMLDivElement {
         white-space: nowrap;
         box-shadow: 0 1px 5px rgba(26,54,93,0.22);
         border: 1px solid rgba(255,255,255,0.88);
-        backdrop-filter: blur(2px);
       "></div>
       <div style="
         width: 11px;

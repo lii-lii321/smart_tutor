@@ -30,10 +30,13 @@ export function useAMap(options: {
   const locating = ref(false);
   // shallowRef：地图实例无需深层代理，且 AMap 对象不适合被 Vue 代理
   const mapInstance = shallowRef<AMap.Map | null>(null);
-  let markers: AMap.Marker[] = [];
   const markerByOrderId = new Map<number, AMap.Marker>();
+  /** 图钉差异比对的快照：坐标/文案变了才重建，其余复用（200+ 单全量重建曾致筛选卡顿） */
+  const markerMetaByOrderId = new Map<number, { lng: number; lat: number; label: string }>();
   let highlightedMarker: AMap.Marker | null = null;
   let disposed = false;
+  /** 并发渲染守卫：renderMarkers 异步加载 SDK 期间若又被触发，旧一轮作废 */
+  let renderToken = 0;
 
   /** 确保地图已初始化并返回 AMap 命名空间；卸载后调用会抛错。 */
   async function ensureMap(): Promise<AMapNamespace> {
@@ -62,29 +65,60 @@ export function useAMap(options: {
   async function renderMarkers(orders: PublicOrderBrief[], fitView = true) {
     const map = mapInstance.value;
     if (!map) return;
+    const token = ++renderToken;
     const AMap = await loadAMap();
-    // 清除旧标记
-    markers.forEach((m) => map.remove(m));
-    markers = [];
-    markerByOrderId.clear();
-    highlightedMarker = null;
+    // SDK 加载/await 期间可能又有新一轮渲染触发：过期令牌直接作废，
+    // 防止两轮交错留下半套标记
+    if (token !== renderToken || disposed) return;
 
     const unpricedLabel = options.unpricedLabel ?? "自带价";
-    orders.forEach((order) => {
+    const labelOf = (order: PublicOrderBrief) =>
       // 单位恒为"次"：base_price 语义是"单次课酬"（导入时已按每小时价×课时长度折算），
       // 按 price_total 含"小时//h"切换会把 60/h×2h=120 的单次价错标成 ¥120/小时
-      const label = order.needs_manual_price ? unpricedLabel : `¥${order.base_price}/次`;
-      const marker = createOrderMarker(AMap, order.lng, order.lat, label, () =>
-        options.onMarkerClick(order)
-      );
-      map.add(marker);
-      markers.push(marker);
-      markerByOrderId.set(order.id, marker);
-    });
+      order.needs_manual_price ? unpricedLabel : `¥${order.base_price}/次`;
+
+    const nextByOrderId = new Map<number, PublicOrderBrief>();
+    for (const order of orders) nextByOrderId.set(order.id, order);
+
+    // 差量更新：消失/变更（坐标或文案）的移除重建，未变更的复用既有 DOM 图钉
+    for (const [orderId, marker] of markerByOrderId) {
+      const next = nextByOrderId.get(orderId);
+      const meta = markerMetaByOrderId.get(orderId);
+      const unchanged =
+        next &&
+        meta &&
+        meta.label === labelOf(next) &&
+        meta.lng === Number(next.lng) &&
+        meta.lat === Number(next.lat);
+      if (unchanged) continue;
+      map.remove(marker);
+      markerByOrderId.delete(orderId);
+      markerMetaByOrderId.delete(orderId);
+      if (highlightedMarker === marker) highlightedMarker = null;
+    }
+
+    const nextMarkers: AMap.Marker[] = [];
+    for (const order of orders) {
+      let marker = markerByOrderId.get(order.id);
+      if (!marker) {
+        const label = labelOf(order);
+        marker = createOrderMarker(AMap, order.lng, order.lat, label, () =>
+          options.onMarkerClick(order)
+        );
+        map.add(marker);
+        markerByOrderId.set(order.id, marker);
+        markerMetaByOrderId.set(order.id, {
+          lng: Number(order.lng),
+          lat: Number(order.lat),
+          label,
+        });
+      }
+      nextMarkers.push(marker);
+    }
 
     // 自动适配视野
-    if (fitView && orders.length > 0) {
-      map.setFitView(markers);
+    if (fitView && nextMarkers.length > 0) {
+      map.setFitView(nextMarkers);
     }
   }
 
@@ -158,7 +192,8 @@ export function useAMap(options: {
       }
     }
     mapInstance.value = null;
-    markers = [];
+    markerByOrderId.clear();
+    markerMetaByOrderId.clear();
     highlightedMarker = null;
   }
 
