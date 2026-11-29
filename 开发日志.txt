@@ -5,6 +5,29 @@
 每条格式：日期 / 本次改动 / 验证结果 / 下一步。
 
 ----------------------------------------
+2026-11-29（第四十九次更新：图钉改 LabelsLayer canvas 批量渲染——DOM 逐枚路径终结）
+
+[本次改动]
+1. 用户实测 244 单仍卡：DOM Marker 逐枚挂载本身到瓶颈（每帧 244 个 DOM 节点重排），
+   差量更新与去模糊只能省"变更时"的开销，拖动时的逐帧重排无解。上批量渲染层。
+2. 价格图钉离屏 canvas 绘制 → PNG dataURL（气泡+尾巴+白点+价格文本一次成图，
+   DPR×2 起步保证清晰），同 label 只绘一次缓存；active 高亮变体复刻原样式
+   （气泡 1.15 放大 + 品牌色辉光，视觉与 DOM 版一致）。
+3. useAMap 渲染路径升级：SDK 带 LabelsLayer 时单层画布承载全部图钉（差量增删，
+   LabelMarker click 事件直连 onMarkerClick）；缺失时自动回退上一版 DOM 差量路径。
+   fitView 在 canvas 路径改自算边界+8% 余量（LabelMarker 不被 setFitView 收录）。
+4. 遗留：admin MapBoard 独立实现仍未收口（同法可改）。
+
+[验证结果]
+- eslint 0 错、vue-tsc+build 3.9s、preview 冒烟 3/3（lite 页无头实测走通 canvas 路径）；
+- 发版 d08ce81：GitHub 恢复直连（push 恢复 + 服务器 pull 一次过），产物验证
+  LabelsLayer/bottom-center 在包内、backdrop-filter 零残留，health+橱窗 200。
+
+[下一步]
+- 用户实测 244 单拖动流畅度（canvas 层理论承载几千单）；
+- admin MapBoard 全量重建待反馈后同法迁移 LabelsLayer。
+
+----------------------------------------
 2026-11-29（第四十八次更新：轻薄版地图卡顿收口——图钉差量更新+去backdrop-filter+视野语义收敛）
 
 [本次改动]
