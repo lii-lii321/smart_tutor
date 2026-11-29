@@ -5,6 +5,34 @@
 每条格式：日期 / 本次改动 / 验证结果 / 下一步。
 
 ----------------------------------------
+2026-11-29（第四十八次更新：轻薄版地图卡顿收口——图钉差量更新+去backdrop-filter+视野语义收敛）
+
+[本次改动]
+1. 用户反馈：单子一多看板地图卡顿（cdxiaolin1223 已 244 单）。三根因：
+   a) 每次筛选/刷新全量拆建全部 DOM 图钉（244 个 innerHTML 重建）；
+   b) 每枚图钉带 backdrop-filter: blur——拖动/缩放时每帧对全部图钉做背景模糊，GPU 主凶；
+   c) 筛选后自动 setFitView 全量算界——既卡又把用户视野拉走。
+2. 修复（useAMap 共享 composable，lite 与教员 Board 同时受益）：
+   - renderMarkers 差量 diff：按 id+坐标+文案快照比对，未变更图钉复用 DOM，
+     只增删/重建变化项；highlightedMarker 失效时自动清引用；
+   - 图钉去 backdrop-filter（视觉几乎无差，毛玻璃只值 2px 不值得每帧付 GPU）；
+   - lite 筛选 watch 与 refresh 改传 fitView=false，首屏 ensureMapView 保持自动适配；
+   - renderToken 并发守卫：SDK await 期间新一轮触发时旧轮作废，防半套标记。
+3. admin MapBoard 是独立实现（另一处全量重建），本次不动，待用户反馈再收。
+
+[验证结果]
+- eslint 0 错（顺手删了差量化后失效的 markers 全量数组）、vue-tsc+build 4.4s 过；
+- preview 冒烟 3/3（期间一次 AMap 无头环境抖动 FAIL，基线对照复跑证实与本次改动
+  无关——AMap 服务端 bundle 隔天变体导致的偶发，重跑即绿）；
+- 发版：GitHub 本地断连（DNS→443 超时），走 C 计划 git bundle 直传
+  （6e8f07d..main 3 commits 5KB → 服务器 fetch+reset --hard），stop api/scheduler
+  后单建 web，health + 双橱窗 200。
+
+[下一步]
+- 用户实测 244 单地图流畅度；admin MapBoard 全量重建待反馈后同法收口；
+- GitHub push 待网络恢复后补推（服务器代码已同步）。
+
+----------------------------------------
 2026-11-28（第四十七次更新：11-28 批次 175 单全量导入 + tenants.city 双重编码事故收口）
 
 [本次改动]
