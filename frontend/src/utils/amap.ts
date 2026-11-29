@@ -30,6 +30,7 @@ export async function loadAMap(): Promise<AMapNamespace> {
       "AMap.CircleMarker",
       "AMap.Scale",
       "AMap.Geolocation",
+      "AMap.LabelsLayer",
     ],
   })) as AMapNamespace;
   mapLoaded = true;
@@ -116,6 +117,128 @@ export function createOrderMarker(
 
   content.onclick = onClick;
   return marker;
+}
+
+// ── canvas 图钉（LabelsLayer 批量渲染路径，200+ 单不再逐枚 DOM）──
+
+/** 图钉图标：image 为 dataURL，anchor 取底部中心（尾巴尖对准坐标）。 */
+export interface OrderPinIcon {
+  image: string;
+  size: [number, number];
+  anchor: "bottom-center";
+}
+
+const BUBBLE_BG = "rgba(26, 54, 93, 0.78)";
+const BUBBLE_BORDER = "rgba(255, 255, 255, 0.88)";
+const TAIL_BG = "rgba(51, 65, 85, 0.92)";
+const PIN_FONT = "600 12px -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+
+const pinIconCache = new Map<string, OrderPinIcon>();
+const pinActiveIconCache = new Map<string, OrderPinIcon>();
+
+function traceRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.arcTo(x + w, y, x + w, y + radius, radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+  ctx.lineTo(x + radius, y + h);
+  ctx.arcTo(x, y + h, x, y + h - radius, radius);
+  ctx.lineTo(x, y + radius);
+  ctx.arcTo(x, y, x + radius, y, radius);
+  ctx.closePath();
+}
+
+/**
+ * 价格图钉离屏绘制 → PNG dataURL。视觉对齐 DOM 版（气泡+尾巴+白色圆点），
+ * active 变体对应 .order-marker--active（气泡放大 1.15 + 品牌色辉光）。
+ * 同 label 只绘制一次并缓存：244 单通常只有几十个不同价格。
+ */
+export function buildOrderPinIcon(label: string, active = false): OrderPinIcon {
+  const cache = active ? pinActiveIconCache : pinIconCache;
+  const cached = cache.get(label);
+  if (cached) return cached;
+
+  const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
+  const measure = document.createElement("canvas").getContext("2d");
+  if (!measure) throw new Error("canvas 2d context unavailable");
+  measure.font = PIN_FONT;
+  const textW = Math.ceil(measure.measureText(label).width);
+
+  const bubbleScale = active ? 1.15 : 1;
+  const bw = Math.ceil((textW + 18) * bubbleScale);
+  const bh = Math.ceil(24 * bubbleScale);
+  const tail = 11;
+  const w = bw;
+  const h = bh + tail - 1;
+  const cx = w / 2;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(w * dpr);
+  canvas.height = Math.ceil(h * dpr);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas 2d context unavailable");
+  ctx.scale(dpr, dpr);
+
+  const glow = active ? "rgba(28, 28, 30, 0.95)" : "transparent";
+
+  // 尾巴：旋转 45° 的方块（先画，气泡盖住上缘），尖端即锚点
+  ctx.save();
+  ctx.shadowColor = glow;
+  ctx.shadowBlur = active ? 6 : 4;
+  ctx.shadowOffsetY = active ? 0 : 2;
+  ctx.translate(cx, bh + tail / 2 - 1);
+  ctx.rotate(Math.PI / 4);
+  const side = tail / Math.SQRT2;
+  ctx.fillStyle = TAIL_BG;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.rect(-side / 2, -side / 2, side, side);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(cx, bh + tail / 2 - 1, 1.6, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.fill();
+
+  // 气泡：圆角矩形 + 白边 + 价格文本
+  ctx.save();
+  ctx.shadowColor = active ? glow : "rgba(26, 54, 93, 0.22)";
+  ctx.shadowBlur = active ? 6 : 5;
+  ctx.shadowOffsetY = 1;
+  traceRoundRect(ctx, 0.5, 0.5, bw - 1, bh - 1, Math.min(12 * bubbleScale, bh / 2));
+  ctx.fillStyle = BUBBLE_BG;
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = BUBBLE_BORDER;
+  ctx.lineWidth = 1;
+  traceRoundRect(ctx, 0.5, 0.5, bw - 1, bh - 1, Math.min(12 * bubbleScale, bh / 2));
+  ctx.stroke();
+
+  ctx.font = PIN_FONT;
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, cx, bh / 2 + 0.5);
+
+  const icon: OrderPinIcon = {
+    image: canvas.toDataURL("image/png"),
+    size: [w, h],
+    anchor: "bottom-center",
+  };
+  cache.set(label, icon);
+  return icon;
 }
 
 /**
