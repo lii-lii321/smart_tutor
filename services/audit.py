@@ -5,6 +5,7 @@
 从哪个 IP 动的"。写审计失败只记日志不阻断业务——资金主路径的可靠性优先，
 审计缺口可由应用日志（WARNING）追溯。
 """
+
 import logging
 
 from fastapi import Request
@@ -24,6 +25,8 @@ ACTION_UNLOCK = "address_unlock"
 ACTION_COMPLETE = "complete"
 # 批量线下成交（routers/v1/orders.py batch-complete-by-codes）：绕过投递流程的受控通道，逐单留痕
 ACTION_OFFLINE_COMPLETE = "order_offline_complete"
+# 线下成交录账（routers/v1/orders.py offline-deal）：成交并登记实收信息费
+ACTION_OFFLINE_DEAL = "order_offline_deal"
 
 
 def client_ip_from(request: Request | None) -> str | None:
@@ -56,14 +59,16 @@ async def record_audit(
     """
     try:
         async with db.begin_nested():
-            db.add(AuditLog(
-                tenant_id=tenant_id,
-                actor_role=actor_role,
-                actor_id=actor_id,
-                action=action,
-                object_type=object_type,
-                object_id=object_id,
-                ip=client_ip_from(request),
-            ))
+            db.add(
+                AuditLog(
+                    tenant_id=tenant_id,
+                    actor_role=actor_role,
+                    actor_id=actor_id,
+                    action=action,
+                    object_type=object_type,
+                    object_id=object_id,
+                    ip=client_ip_from(request),
+                )
+            )
     except Exception:
         logger.exception("审计日志写入失败 action=%s object=%s/%s", action, object_type, object_id)

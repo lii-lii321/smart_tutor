@@ -74,6 +74,8 @@ class FinancialType(str, enum.Enum):
     balance_in = "balance_in"
     refund_out = "refund_out"
     forfeit = "forfeit"
+    # 线下成交录账：中介线下撮合并已收到的信息费，不经平台投递流程（无对应平台教员）
+    offline_deal_in = "offline_deal_in"
 
 
 class Tenant(Base):
@@ -382,7 +384,12 @@ class FinancialRecord(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     order_id: Mapped[int] = mapped_column(Integer, ForeignKey("orders.id"), nullable=False)
     tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False)
-    teacher_id: Mapped[int] = mapped_column(Integer, ForeignKey("teachers.id"), nullable=False)
+    teacher_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("teachers.id"),
+        nullable=True,
+        comment="教员 ID；线下成交录账无平台教员时为空（中介线下撮合）",
+    )
 
     amount: Mapped[Decimal] = mapped_column(DECIMAL(10, 2), nullable=False, comment="涉及金额")
     type: Mapped[FinancialType] = mapped_column(

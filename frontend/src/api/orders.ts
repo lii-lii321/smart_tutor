@@ -61,6 +61,23 @@ export const ordersApi = {
   updateOrder: (orderId: number, data: Record<string, unknown>) =>
     client.patch<OrderDetail>(`/orders/${orderId}`, data).then((r) => r.data),
 
+  // 线下成交录账：成交同时登记实际收到的信息费（金额由中介填，系统只回显应得值核对）。
+  // 与 completeByCodes 的区别：那条只改状态、不产生财务流水，账目上看不到收入
+  recordOfflineDeal: (
+    orderId: number,
+    payload: { amount: number; teacher_name?: string | null; remark?: string | null },
+  ) =>
+    client
+      .post<{
+        order_id: number;
+        raw_id: string | null;
+        amount: number;
+        record_id: number;
+        order_status: string;
+        expected_fee: number;
+      }>(`/orders/${orderId}/offline-deal`, payload)
+      .then((r) => r.data),
+
   archive: (orderId: number) =>
     client.post<OrderDetail>(`/orders/${orderId}/archive`).then((r) => r.data),
 

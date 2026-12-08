@@ -598,6 +598,33 @@ class BatchCompleteByCodesResponse(BaseModel):
     blocked: list[str] = []
 
 
+# ── 线下成交录账 ──
+
+
+class OfflineDealRequest(BaseModel):
+    """线下成交录账：线下撮合成功、中介已收到信息费的单，逐单登记真实金额。
+
+    金额由中介按实际收款填写，不由系统推算——所以不设默认值，
+    `expected_fee` 仅在响应里回显"按接单规则应得金额"供对照。
+    """
+
+    amount: float = Field(..., gt=0, le=999999.99, description="实际收到的信息费金额（元）")
+    remark: str | None = Field(None, max_length=200)
+    teacher_name: str | None = Field(
+        None, max_length=50, description="线下承接老师姓名（非平台教员，仅备注）"
+    )
+
+
+class OfflineDealResponse(BaseModel):
+    order_id: int
+    raw_id: str | None = None
+    amount: float
+    record_id: int
+    order_status: str
+    # 按接单规则应得信息费（订单上的 calculated 值），供中介核对少收/多收
+    expected_fee: float = 0
+
+
 # ── 地址解锁响应 ──
 
 
@@ -671,7 +698,8 @@ class FinancialRecordResponse(BaseModel):
     id: int
     order_id: int
     tenant_id: int
-    teacher_id: int
+    # 线下成交录账没有平台教员，teacher_id 为空
+    teacher_id: int | None = None
     amount: float
     type: str
     remark: str | None
@@ -694,6 +722,8 @@ class FinancialSummaryResponse(BaseModel):
     balance_in: float = 0
     refund_out: float = 0
     forfeit: float = 0
+    # 线下成交录账：中介线下撮合并收到的信息费（无平台教员/无投递流程）
+    offline_deal_in: float = 0
     net_amount: float = 0
     records: list[FinancialRecordResponse]
 

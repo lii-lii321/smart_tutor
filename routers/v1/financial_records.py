@@ -69,10 +69,14 @@ async def list_financial_records(
 ):
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
-    # 连带订单科目/原始单号与教员姓名：对账时直接可读，不用猜内部 ID
-    query = select(
-        FinancialRecord, Order.grade_subject, Order.raw_id, Teacher.name, Teacher.school
-    ).join(Order, Order.id == FinancialRecord.order_id).join(Teacher, Teacher.id == FinancialRecord.teacher_id)
+    # 连带订单科目/原始单号与教员姓名：对账时直接可读，不用猜内部 ID。
+    # 教员用 outer join：线下成交录账没有平台教员（teacher_id 为空），
+    # inner join 会把这类真实收入从台账里滤掉
+    query = (
+        select(FinancialRecord, Order.grade_subject, Order.raw_id, Teacher.name, Teacher.school)
+        .join(Order, Order.id == FinancialRecord.order_id)
+        .outerjoin(Teacher, Teacher.id == FinancialRecord.teacher_id)
+    )
     query = tenant_scoped(query, payload, FinancialRecord.tenant_id)
     query = _apply_filters(query, type, start_date, end_date, order_id)
 
@@ -95,9 +99,11 @@ async def list_financial_records(
 
     # 没收（forfeit）只是资金性质标注：该笔钱在确认定金时已计入 deposit_in，
     # 不再重复计入净额——否则教员违约没收会让净收入翻倍、与实收现金对不上。
+    # 线下成交录账是真实收款，必须计入净额
     net_amount = (
         totals[FinancialType.deposit_in.value]
         + totals[FinancialType.balance_in.value]
+        + totals[FinancialType.offline_deal_in.value]
         - totals[FinancialType.refund_out.value]
     )
 
@@ -106,6 +112,7 @@ async def list_financial_records(
         balance_in=float(totals[FinancialType.balance_in.value]),
         refund_out=float(totals[FinancialType.refund_out.value]),
         forfeit=float(totals[FinancialType.forfeit.value]),
+        offline_deal_in=float(totals[FinancialType.offline_deal_in.value]),
         net_amount=float(net_amount),
         records=records,
     )
@@ -136,22 +143,28 @@ async def export_my_fees(
 
         last_id = 0
         while True:
-            records = (await db.execute(
-                base_query.where(FinancialRecord.id > last_id).limit(500)
-            )).scalars().all()
+            records = (
+                (await db.execute(base_query.where(FinancialRecord.id > last_id).limit(500)))
+                .scalars()
+                .all()
+            )
             if not records:
                 break
             buffer = io.StringIO()
             writer = csv.writer(buffer)
             for record in records:
                 last_id = record.id
-                writer.writerow([
-                    record.created_at.strftime("%Y-%m-%d %H:%M:%S") if record.created_at else "",
-                    _TYPE_LABELS.get(record.type, record.type.value),
-                    f"{record.amount:.2f}",
-                    record.order_id,
-                    record.remark or "",
-                ])
+                writer.writerow(
+                    [
+                        record.created_at.strftime("%Y-%m-%d %H:%M:%S")
+                        if record.created_at
+                        else "",
+                        _TYPE_LABELS.get(record.type, record.type.value),
+                        f"{record.amount:.2f}",
+                        record.order_id,
+                        record.remark or "",
+                    ]
+                )
             yield buffer.getvalue()
             if len(records) < 500:
                 break
@@ -174,9 +187,11 @@ async def export_financial_records(
 ):
     """按当前筛选条件导出 CSV（UTF-8 BOM，Excel 可直接打开）。
     按 id 升序 keyset 分批产出：内存不随台账规模增长，同步拼行只发生在 500 行/批内。"""
-    query = select(
-        FinancialRecord, Order.grade_subject, Order.raw_id, Teacher.name
-    ).join(Order, Order.id == FinancialRecord.order_id).join(Teacher, Teacher.id == FinancialRecord.teacher_id)
+    query = (
+        select(FinancialRecord, Order.grade_subject, Order.raw_id, Teacher.name)
+        .join(Order, Order.id == FinancialRecord.order_id)
+        .outerjoin(Teacher, Teacher.id == FinancialRecord.teacher_id)
+    )
     query = tenant_scoped(query, payload, FinancialRecord.tenant_id)
     query = _apply_filters(query, type, start_date, end_date, order_id)
 
@@ -185,18 +200,20 @@ async def export_financial_records(
         writer = csv.writer(buffer)
         for row in rows:
             record, subject, raw_id, teacher_name = row[0], row[1], row[2], row[3]
-            writer.writerow([
-                record.id,
-                record.created_at.strftime("%Y-%m-%d %H:%M:%S") if record.created_at else "",
-                _TYPE_LABELS.get(record.type, record.type.value),
-                f"{record.amount:.2f}",
-                record.order_id,
-                subject or "",
-                raw_id or "",
-                record.teacher_id,
-                teacher_name or "",
-                record.remark or "",
-            ])
+            writer.writerow(
+                [
+                    record.id,
+                    record.created_at.strftime("%Y-%m-%d %H:%M:%S") if record.created_at else "",
+                    _TYPE_LABELS.get(record.type, record.type.value),
+                    f"{record.amount:.2f}",
+                    record.order_id,
+                    subject or "",
+                    raw_id or "",
+                    record.teacher_id,
+                    teacher_name or "",
+                    record.remark or "",
+                ]
+            )
         return buffer.getvalue()
 
     filename = f"financial-records-{datetime.date.today().isoformat()}.csv"
@@ -206,19 +223,32 @@ async def export_financial_records(
         # FastAPI ≥0.106 的依赖退出时序（当前 pin fastapi==0.141.1），降级即坏
         header_buf = io.StringIO()
         header_buf.write("\ufeff")  # UTF-8 BOM：避免 Excel 打开中文乱码
-        csv.writer(header_buf).writerow([
-            "记录ID", "时间", "类型", "金额", "订单ID", "订单科目", "原始单号", "教员ID", "教员姓名", "备注",
-        ])
+        csv.writer(header_buf).writerow(
+            [
+                "记录ID",
+                "时间",
+                "类型",
+                "金额",
+                "订单ID",
+                "订单科目",
+                "原始单号",
+                "教员ID",
+                "教员姓名",
+                "备注",
+            ]
+        )
         yield header_buf.getvalue()
 
         last_id = 0
         # 兜底行数上限：只防极端失控（如筛选条件写错全表导出），正常台账远小于此
         for _ in range(200000 // 500):
-            rows = (await db.execute(
-                query.where(FinancialRecord.id > last_id)
-                .order_by(FinancialRecord.id.asc())
-                .limit(500)
-            )).all()
+            rows = (
+                await db.execute(
+                    query.where(FinancialRecord.id > last_id)
+                    .order_by(FinancialRecord.id.asc())
+                    .limit(500)
+                )
+            ).all()
             if not rows:
                 break
             last_id = rows[-1][0].id
@@ -285,9 +315,7 @@ async def my_fees(
         totals[record_type] += Decimal(str(total))
 
     records_query = (
-        select(
-            FinancialRecord, Order.raw_id, Order.grade_subject, Teacher.name, Teacher.school
-        )
+        select(FinancialRecord, Order.raw_id, Order.grade_subject, Teacher.name, Teacher.school)
         .join(Order, Order.id == FinancialRecord.order_id)
         .join(Teacher, Teacher.id == FinancialRecord.teacher_id)
         .where(FinancialRecord.teacher_id == payload.teacher_id)
@@ -351,5 +379,11 @@ async def read_receipt(
         raise HTTPException(status_code=404, detail="该流水暂无凭证")
 
     target = receipt_file(record.receipt_path)
-    media_type = "image/png" if target.suffix == ".png" else "image/webp" if target.suffix == ".webp" else "image/jpeg"
+    media_type = (
+        "image/png"
+        if target.suffix == ".png"
+        else "image/webp"
+        if target.suffix == ".webp"
+        else "image/jpeg"
+    )
     return FileResponse(target, media_type=media_type)

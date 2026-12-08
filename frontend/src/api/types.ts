@@ -16,7 +16,12 @@ export type ApplicationStatus =
   | "refunded"
   | "forfeited";
 
-export type FinancialType = "deposit_in" | "balance_in" | "refund_out" | "forfeit";
+export type FinancialType =
+  | "deposit_in"
+  | "balance_in"
+  | "refund_out"
+  | "forfeit"
+  | "offline_deal_in";
 
 /** 订单列表项（GET /orders/ 的 items 元素） */
 export interface OrderBrief {
@@ -388,7 +393,8 @@ export interface FinancialRecordItem {
   id: number;
   order_id: number;
   tenant_id: number;
-  teacher_id: number;
+  /** 线下成交录账没有平台教员，此处为 null */
+  teacher_id: number | null;
   amount: number;
   type: FinancialType;
   remark: string | null;
@@ -410,6 +416,7 @@ export interface FinancialSummaryResponse {
   forfeit: number;
   net_amount: number;
   records: FinancialRecordItem[];
+  offline_deal_in: number;
 }
 
 export interface TeacherFeeSummaryResponse {

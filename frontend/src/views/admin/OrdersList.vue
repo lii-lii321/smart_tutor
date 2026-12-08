@@ -16,6 +16,50 @@ import { showToast, showSuccessToast } from "vant";
 import { appConfirm } from "@/composables/appConfirm";
 import { useSmartBack } from "@/composables/useSmartBack";
 
+/* ── 线下成交录账：成交 + 登记实收信息费 ──
+   与「按编号批量线下成交」的区别：那条只改状态不产生财务流水，账目上没有这笔收入；
+   这里要求填实际收到的金额，写入 offline_deal_in 流水，账目与现金一致。 */
+const dealPopup = ref(false);
+const dealSaving = ref(false);
+const dealOrder = ref<OrderBrief | null>(null);
+const dealAmount = ref("");
+const dealTeacher = ref("");
+const dealRemark = ref("");
+
+function openDeal(order: OrderBrief) {
+  dealOrder.value = order;
+  // 预填平台应得信息费，中介按实收改（少收/议价都允许，但必须自己确认金额）
+  dealAmount.value = order.calculated_info_fee ? String(order.calculated_info_fee) : "";
+  dealTeacher.value = "";
+  dealRemark.value = "";
+  dealPopup.value = true;
+}
+
+async function submitDeal() {
+  const order = dealOrder.value;
+  if (!order) return;
+  const amount = Number(dealAmount.value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    showToast("请填写实际收到的信息费金额");
+    return;
+  }
+  dealSaving.value = true;
+  try {
+    const res = await ordersApi.recordOfflineDeal(order.id, {
+      amount,
+      teacher_name: dealTeacher.value.trim() || null,
+      remark: dealRemark.value.trim() || null,
+    });
+    dealPopup.value = false;
+    showSuccessToast(`已录账 ¥${res.amount}，订单已完成`);
+    await loadOrders();
+  } catch (e) {
+    showToast(getApiErrorMessage(e, "录账失败，请重试"));
+  } finally {
+    dealSaving.value = false;
+  }
+}
+
 const router = useRouter();
 const { goBack } = useSmartBack("/admin/dashboard");
 const statusFilter = ref("");
@@ -753,6 +797,14 @@ function jumpToList(status: OrderStatus) {
           <div class="mt-2.5 flex items-center gap-2 border-t border-default pt-2.5">
             <button
               v-if="order.status === 'recruiting'"
+              class="flex-1 rounded-full border border-brand-200 bg-brand-50 py-1 text-xs font-medium text-brand-800 hover:bg-brand-100 disabled:opacity-40"
+              :disabled="batchMode"
+              @click.stop="openDeal(order)"
+            >
+              录账成交
+            </button>
+            <button
+              v-if="order.status === 'recruiting'"
               class="flex-1 rounded-full border border-default py-1 text-xs font-medium text-secondary hover:bg-surface-soft disabled:opacity-40"
               :disabled="batchMode"
               @click.stop="openEdit(order.id)"
@@ -870,6 +922,14 @@ function jumpToList(status: OrderStatus) {
             <div class="flex items-center justify-end gap-1.5">
               <button
                 v-if="order.status === 'recruiting'"
+                class="rounded-full border border-brand-200 bg-brand-50 px-2.5 py-1 text-xs font-medium text-brand-800 hover:bg-brand-100 disabled:opacity-40"
+                :disabled="batchMode"
+                @click="openDeal(order)"
+              >
+                录账成交
+              </button>
+              <button
+                v-if="order.status === 'recruiting'"
                 class="rounded-full border border-default px-2.5 py-1 text-xs font-medium text-secondary hover:bg-surface-soft disabled:opacity-40"
                 :disabled="batchMode"
                 @click="openEdit(order.id)"
@@ -963,6 +1023,35 @@ function jumpToList(status: OrderStatus) {
         </div>
         <AppButton block size="lg" :loading="codesSaving" :disabled="!parsedCodeCount" @click="submitCodesByMode">
           {{ codesMode === "archive" ? "批量归档" : "确认线下成交" }}（{{ parsedCodeCount }} 个编号）
+        </AppButton>
+      </div>
+    </van-popup>
+    <!-- 线下成交录账弹层：成交 + 登记实收信息费（账目可见、可对账） -->
+    <van-popup v-model:show="dealPopup" position="bottom" round class="max-h-[85vh]">
+      <div class="flex flex-col gap-3 px-4 pb-[calc(20px+env(safe-area-inset-bottom))] pt-4">
+        <h3 class="text-base font-semibold text-ink">线下成交录账</h3>
+        <p class="text-xs leading-5 text-muted">
+          {{ dealOrder?.raw_id || "该单" }} · {{ dealOrder?.grade_subject }}
+          <span v-if="dealOrder?.fuzzy_address"> · {{ dealOrder.fuzzy_address }}</span>
+        </p>
+        <p class="rounded-lg bg-surface-soft px-3 py-2 text-xs leading-5 text-secondary">
+          按接单规则应得信息费 <b>¥{{ dealOrder?.calculated_info_fee || 0 }}</b>。
+          下面填你<b>实际收到</b>的金额（议价、只收定金都按实填），
+          提交后订单转「已完成」并从橱窗下架，同时生成一条可对账的收入流水。
+        </p>
+        <van-field
+          v-model="dealAmount"
+          type="number"
+          label="实收金额"
+          placeholder="例如 240"
+          input-align="right"
+        >
+          <template #button><span class="text-sm text-muted">元</span></template>
+        </van-field>
+        <van-field v-model="dealTeacher" label="承接老师" placeholder="选填，线下老师姓名" input-align="right" />
+        <van-field v-model="dealRemark" label="备注" placeholder="选填，如：微信转账" input-align="right" />
+        <AppButton block size="lg" :loading="dealSaving" @click="submitDeal">
+          确认成交并录账
         </AppButton>
       </div>
     </van-popup>

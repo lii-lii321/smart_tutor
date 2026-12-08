@@ -24,7 +24,16 @@ from middleware.auth import (
     require_tenant_owner,
 )
 from middleware.rate_limit import check_parse_rate_limit
-from models.domain import Application, ApplicationStatus, Notification, Order, OrderStatus, Tenant
+from models.domain import (
+    Application,
+    ApplicationStatus,
+    FinancialRecord,
+    FinancialType,
+    Notification,
+    Order,
+    OrderStatus,
+    Tenant,
+)
 from models.schemas import (
     AddressUnlockResponse,
     BatchArchiveByCodesRequest,
@@ -37,6 +46,8 @@ from models.schemas import (
     BatchParseResponse,
     BatchStatusUpdateRequest,
     BatchStatusUpdateResponse,
+    OfflineDealRequest,
+    OfflineDealResponse,
     OrderDetailResponse,
     OrderImportItem,
     OrderListResponse,
@@ -46,7 +57,12 @@ from models.schemas import (
     TransitResponse,
 )
 from services import order_semantic, serializers, subscription_push
-from services.audit import ACTION_OFFLINE_COMPLETE, ACTION_UNLOCK, record_audit
+from services.audit import (
+    ACTION_OFFLINE_COMPLETE,
+    ACTION_OFFLINE_DEAL,
+    ACTION_UNLOCK,
+    record_audit,
+)
 from services.calculator import calculate_info_fee
 from services.geo import batch_sync_to_redis, remove_from_redis
 from services.order_maintenance import (
@@ -750,7 +766,13 @@ async def batch_archive_by_codes(
     codes: list[str] = []
     seen: set[str] = set()
     for raw in body.codes:
-        for token in raw.replace("，", ",").replace("；", ";").replace(";", ",").replace("\n", ",").split(","):
+        for token in (
+            raw.replace("，", ",")
+            .replace("；", ";")
+            .replace(";", ",")
+            .replace("\n", ",")
+            .split(",")
+        ):
             code = token.strip()
             if code and code.upper() not in seen:
                 seen.add(code.upper())
@@ -766,7 +788,9 @@ async def batch_archive_by_codes(
         match_filters.append(func.upper(Order.raw_id).in_([c.upper() for c in raw_codes]))
     if id_candidates:
         match_filters.append(Order.id.in_(id_candidates))
-    matched = (await db.scalars(select(Order).where(or_(*match_filters[1:]), match_filters[0]))).all()
+    matched = (
+        await db.scalars(select(Order).where(or_(*match_filters[1:]), match_filters[0]))
+    ).all()
 
     matched_upper = {o.raw_id.upper(): o for o in matched if o.raw_id is not None}
     to_archive_ids: list[int] = []
@@ -822,7 +846,13 @@ async def batch_complete_by_codes(
     codes: list[str] = []
     seen: set[str] = set()
     for raw in body.codes:
-        for token in raw.replace("，", ",").replace("；", ";").replace(";", ",").replace("\n", ",").split(","):
+        for token in (
+            raw.replace("，", ",")
+            .replace("；", ";")
+            .replace(";", ",")
+            .replace("\n", ",")
+            .split(",")
+        ):
             code = token.strip()
             if code and code.upper() not in seen:
                 seen.add(code.upper())
@@ -837,7 +867,9 @@ async def batch_complete_by_codes(
         match_filters.append(func.upper(Order.raw_id).in_([c.upper() for c in raw_codes]))
     if id_candidates:
         match_filters.append(Order.id.in_(id_candidates))
-    matched = (await db.scalars(select(Order).where(or_(*match_filters[1:]), match_filters[0]))).all()
+    matched = (
+        await db.scalars(select(Order).where(or_(*match_filters[1:]), match_filters[0]))
+    ).all()
 
     # 已收款投递守卫：一次查出本批订单名下有资金动作的投递，命中即拒绝
     paid_order_ids: set[int] = set()
@@ -845,11 +877,13 @@ async def batch_complete_by_codes(
         paid_app_rows = await db.execute(
             select(Application.order_id).where(
                 Application.order_id.in_([o.id for o in matched]),
-                Application.status.in_([
-                    ApplicationStatus.deposit_paid,
-                    ApplicationStatus.trial_in_progress,
-                    ApplicationStatus.balance_paid,
-                ]),
+                Application.status.in_(
+                    [
+                        ApplicationStatus.deposit_paid,
+                        ApplicationStatus.trial_in_progress,
+                        ApplicationStatus.balance_paid,
+                    ]
+                ),
             )
         )
         paid_order_ids = {row[0] for row in paid_app_rows.all()}
@@ -906,6 +940,113 @@ async def batch_complete_by_codes(
     not_found = [c for c in codes if c.upper() not in matched_code_set]
     return BatchCompleteByCodesResponse(
         completed=len(completed_orders), skipped=skipped, not_found=not_found, blocked=blocked
+    )
+
+
+@router.post("/{order_id}/offline-deal", response_model=OfflineDealResponse)
+async def record_offline_deal(
+    order_id: int,
+    body: OfflineDealRequest,
+    request: Request,
+    payload: TokenPayload = Depends(require_tenant_owner()),
+    db: AsyncSession = Depends(get_db),
+):
+    """B 端：线下成交录账——成交同时登记实收信息费，账目有据可查。
+
+    与 batch-complete-by-codes（只改状态、不记账）的区别：本接口写入一条
+    `offline_deal_in` 财务流水，金额是中介**实际收到**的钱，系统不推算
+    （推算值仅在响应里回显供核对），因此账目与现金一致、可对账。
+
+    护栏：
+    - 订单必须属于当前中介；
+    - 已有已收款投递（定金/试课/尾款已动）的订单拒绝——那类必须走投递审核完成，
+      否则同一笔钱会被记两次（平台流水 + 线下录账）；
+    - 已完成订单拒绝重复录账；
+    - 金额必须为正。
+    记账与状态流转同事务提交；逐单审计 action=order_offline_deal。
+    """
+    order = (await db.scalars(select(Order).where(Order.id == order_id).with_for_update())).first()
+    if order is None:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    if payload.tenant_id is None or order.tenant_id != payload.tenant_id:
+        raise HTTPException(status_code=403, detail="无权操作该订单")
+    if order.status == OrderStatus.completed:
+        raise HTTPException(status_code=409, detail="该单已完成，无需重复录账")
+    if order.status not in (OrderStatus.recruiting, OrderStatus.archived):
+        raise HTTPException(
+            status_code=409,
+            detail="该单正在试课流程中，请走投递审核完成，避免资金重复记账",
+        )
+
+    has_paid = (
+        await db.scalars(
+            select(Application.id).where(
+                Application.order_id == order.id,
+                Application.status.in_(
+                    [
+                        ApplicationStatus.deposit_paid,
+                        ApplicationStatus.trial_in_progress,
+                        ApplicationStatus.balance_paid,
+                    ]
+                ),
+            )
+        )
+    ).first()
+    if has_paid is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="该单已有平台收款投递，请走投递审核完成，避免同一笔钱重复入账",
+        )
+
+    amount = Decimal(str(body.amount)).quantize(Decimal("0.01"))
+    if amount <= 0:
+        raise HTTPException(status_code=422, detail="录账金额必须大于 0")
+
+    remark_parts = ["线下成交录账"]
+    if body.teacher_name:
+        remark_parts.append(f"老师：{body.teacher_name}")
+    if body.remark:
+        remark_parts.append(body.remark)
+    record = FinancialRecord(
+        order_id=order.id,
+        tenant_id=order.tenant_id,
+        teacher_id=None,  # 线下撮合，无平台教员
+        amount=amount,
+        type=FinancialType.offline_deal_in,
+        remark="；".join(remark_parts)[:255],
+        operator_role=payload.role,
+    )
+    db.add(record)
+    await db.flush()
+
+    order.status = OrderStatus.completed
+    order.completed_at = utcnow()
+    await record_audit(
+        db,
+        actor_role=payload.role,
+        actor_id=payload.tenant_id or 0,
+        action=ACTION_OFFLINE_DEAL,
+        object_id=order.id,
+        tenant_id=order.tenant_id,
+        request=request,
+    )
+    # 记账 + 状态同事务提交：任一失败都不会留下"已完成但没记账"的单
+    await db.commit()
+
+    try:
+        redis = await get_redis_client()
+        await remove_from_redis(order.tenant_id, order.id, redis)
+    except Exception:
+        pass  # Redis 不可用时降级，地图索引由下次批量同步兜底
+    await invalidate_board_cache(order.tenant_id)
+
+    return OfflineDealResponse(
+        order_id=order.id,
+        raw_id=order.raw_id,
+        amount=float(amount),
+        record_id=record.id,
+        order_status=order.status.value,
+        expected_fee=float(order.calculated_info_fee or 0),
     )
 
 

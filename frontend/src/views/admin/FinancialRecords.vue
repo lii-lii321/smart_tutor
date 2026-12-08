@@ -21,6 +21,7 @@ const summary = ref<FinancialSummaryResponse>({
   balance_in: 0,
   refund_out: 0,
   forfeit: 0,
+  offline_deal_in: 0,
   net_amount: 0,
   records: [],
 });
@@ -29,6 +30,7 @@ const typeOptions: { label: string; value: FinancialTypeFilter | null }[] = [
   { label: "定金收入", value: "deposit_in" },
   { label: "尾款收入", value: "balance_in" },
   { label: "退款支出", value: "refund_out" },
+  { label: "线下成交", value: "offline_deal_in" },
   { label: "定金没收", value: "forfeit" },
 ];
 const datePresets = ["全部", "近7天", "近30天", "本月"];
@@ -158,6 +160,7 @@ const typeLabels: Record<string, string> = {
   balance_in: "尾款收入",
   refund_out: "退款支出",
   forfeit: "定金没收",
+  offline_deal_in: "线下成交",
 };
 
 const typeClasses: Record<string, string> = {
@@ -165,6 +168,7 @@ const typeClasses: Record<string, string> = {
   balance_in: "finance-tag finance-tag--balance",
   refund_out: "finance-tag finance-tag--refund",
   forfeit: "finance-tag finance-tag--forfeit",
+  offline_deal_in: "finance-tag finance-tag--balance",
 };
 
 // 金额/时间统一走 utils/format，与全站展示口径一致
@@ -264,6 +268,7 @@ function metricCardClass(value: FinancialTypeFilter): string {
 
 function metricNote(value: FinancialTypeFilter): string {
   if (value === "forfeit") return "性质标注 · 不计净额";
+  if (value === "offline_deal_in") return "线下撮合实收 · 计入净额";
   if (value === "deposit_in" || value === "balance_in") {
     const income = Number(summary.value.deposit_in) + Number(summary.value.balance_in);
     const share = income > 0 ? Math.round((Number(summary.value[value]) / income) * 100) : 0;
@@ -366,7 +371,7 @@ async function onReceiptChosen(event: Event) {
         </div>
         <div class="finance-net-amount">¥{{ formatAmount(summary.net_amount) }}</div>
         <div class="finance-net-split">
-          <span>收入 <b class="text-success-deep">¥{{ formatAmount(Number(summary.deposit_in) + Number(summary.balance_in)) }}</b></span>
+          <span>收入 <b class="text-success-deep">¥{{ formatAmount(Number(summary.deposit_in) + Number(summary.balance_in) + Number(summary.offline_deal_in)) }}</b></span>
           <span aria-hidden="true">–</span>
           <span>支出 <b class="text-danger-deep">¥{{ formatAmount(summary.refund_out) }}</b></span>
           <span class="finance-net-note">没收不计</span>
