@@ -1002,6 +1002,23 @@ async def record_offline_deal(
     if amount <= 0:
         raise HTTPException(status_code=422, detail="录账金额必须大于 0")
 
+    # 成交日期：补录历史成交时以真实发生日入账，否则流水全堆在录账当天，
+    # 「本月/近7天」等期间口径失真。不得晚于当前时间，也不得早于订单发布。
+    deal_at = body.deal_at or utcnow()
+    if deal_at.tzinfo is not None:
+        deal_at = deal_at.astimezone(datetime.UTC).replace(tzinfo=None)
+    if deal_at > utcnow():
+        raise HTTPException(status_code=422, detail="成交日期不能晚于当前时间")
+    order_created = order.created_at
+    if order_created is not None:
+        if order_created.tzinfo is not None:
+            order_created = order_created.astimezone(datetime.UTC).replace(tzinfo=None)
+        if deal_at < order_created:
+            raise HTTPException(
+                status_code=422,
+                detail=f"成交日期不能早于订单发布时间（{order_created:%Y-%m-%d}）",
+            )
+
     remark_parts = ["线下成交录账"]
     if body.teacher_name:
         remark_parts.append(f"老师：{body.teacher_name}")
@@ -1015,6 +1032,7 @@ async def record_offline_deal(
         type=FinancialType.offline_deal_in,
         remark="；".join(remark_parts)[:255],
         operator_role=payload.role,
+        created_at=deal_at,
     )
     db.add(record)
     await db.flush()

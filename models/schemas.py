@@ -613,6 +613,11 @@ class OfflineDealRequest(BaseModel):
     teacher_name: str | None = Field(
         None, max_length=50, description="线下承接老师姓名（非平台教员，仅备注）"
     )
+    # 成交发生日期：补录历史成交时必填真实日期，否则流水全堆在录账当天，
+    # 「本月/近7天」等期间口径会失真。不填=当前时间（即时录账场景）
+    deal_at: datetime.datetime | None = Field(
+        None, description="成交发生日期（ISO8601）；不填则记为当前时间"
+    )
 
 
 class OfflineDealResponse(BaseModel):

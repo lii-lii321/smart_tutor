@@ -532,7 +532,10 @@ async function onReceiptChosen(event: Event) {
                   <span class="mono block text-caption text-muted">{{ record.order_raw_id || "" }}</span>
                 </td>
                 <td class="px-2 py-2.5 text-body text-secondary">
-                  {{ record.teacher_name || `教员 #${record.teacher_id}` }}
+                  {{
+                    record.teacher_name ||
+                    (record.teacher_id ? `教员 #${record.teacher_id}` : "线下成交")
+                  }}
                 </td>
                 <td class="max-w-[200px] px-2 py-2.5 text-body-sm text-muted">
                   <span class="block truncate">{{ record.remark || "无备注" }}</span>

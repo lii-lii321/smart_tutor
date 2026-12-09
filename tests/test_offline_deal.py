@@ -5,6 +5,8 @@
 本接口要求中介填**实际收到**的金额，写一条 offline_deal_in 流水，
 账目与现金一致；同时守住"有平台收款投递的单不得重复入账"。
 """
+from datetime import UTC
+
 import pytest
 from sqlalchemy import select
 
@@ -103,6 +105,47 @@ async def test_offline_deal_rejects_non_positive_amount(client, db):
     assert (
         await db.scalars(select(FinancialRecord).where(FinancialRecord.order_id == order.id))
     ).first() is None
+
+
+@pytest.mark.asyncio
+async def test_offline_deal_accepts_backdated_deal_at(client, db):
+    """补录历史成交：成交日期按真实发生日入账（期间统计才不会全堆在录账当天）。
+
+    边界：不得早于订单发布时间（成交不可能发生在订单之前）——这是防"编日期"的硬约束。
+    """
+    tenant = await make_tenant(db, "deal0006")
+    order = await make_order(db, tenant.id, "DEAL-007")
+    # 模拟"11 月发布的单、12 月才成交"：把订单发布时间前移，否则任何回填日都早于发布
+    from datetime import datetime, timedelta
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    order.created_at = now - timedelta(days=10)
+    await db.commit()
+    headers = auth_header(tenant_token(tenant.id))
+
+    # 早于订单发布时间 → 拒绝
+    too_early = await client.post(
+        f"/api/v1/orders/{order.id}/offline-deal",
+        json={"amount": 200, "deal_at": "2026-01-01T10:00:00"},
+        headers=headers,
+    )
+    assert too_early.status_code == 422
+    assert "早于" in too_early.json()["detail"]
+
+    # 晚于订单发布、早于当前 → 允许，且流水时间落到该日
+    backdate = now - timedelta(days=3)
+    ok = await client.post(
+        f"/api/v1/orders/{order.id}/offline-deal",
+        json={"amount": 200, "deal_at": backdate.isoformat()},
+        headers=headers,
+    )
+    assert ok.status_code == 200, ok.text
+
+    record = (
+        await db.scalars(select(FinancialRecord).where(FinancialRecord.order_id == order.id))
+    ).first()
+    assert record is not None
+    assert record.created_at.strftime("%Y-%m-%d %H:%M") == backdate.strftime("%Y-%m-%d %H:%M")
 
 
 @pytest.mark.asyncio

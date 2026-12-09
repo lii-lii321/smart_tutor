@@ -25,6 +25,8 @@ const dealOrder = ref<OrderBrief | null>(null);
 const dealAmount = ref("");
 const dealTeacher = ref("");
 const dealRemark = ref("");
+/** 成交发生日期（yyyy-mm-dd）：补录历史成交时必须按真实日期记，否则期间统计失真 */
+const dealDate = ref("");
 
 function openDeal(order: OrderBrief) {
   dealOrder.value = order;
@@ -32,6 +34,7 @@ function openDeal(order: OrderBrief) {
   dealAmount.value = order.calculated_info_fee ? String(order.calculated_info_fee) : "";
   dealTeacher.value = "";
   dealRemark.value = "";
+  dealDate.value = new Date().toISOString().slice(0, 10);
   dealPopup.value = true;
 }
 
@@ -49,6 +52,8 @@ async function submitDeal() {
       amount,
       teacher_name: dealTeacher.value.trim() || null,
       remark: dealRemark.value.trim() || null,
+      // 后端按本地时区落库：传当日 12:00 避免跨时区被算到前一天
+      deal_at: dealDate.value ? `${dealDate.value}T12:00:00` : null,
     });
     dealPopup.value = false;
     showSuccessToast(`已录账 ¥${res.amount}，订单已完成`);
@@ -1047,6 +1052,15 @@ function jumpToList(status: OrderStatus) {
           input-align="right"
         >
           <template #button><span class="text-sm text-muted">元</span></template>
+        </van-field>
+        <van-field label="成交日期" input-align="right">
+          <template #input>
+            <input
+              v-model="dealDate"
+              type="date"
+              class="w-full bg-transparent text-right text-body text-primary outline-none"
+            />
+          </template>
         </van-field>
         <van-field v-model="dealTeacher" label="承接老师" placeholder="选填，线下老师姓名" input-align="right" />
         <van-field v-model="dealRemark" label="备注" placeholder="选填，如：微信转账" input-align="right" />

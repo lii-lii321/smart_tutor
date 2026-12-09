@@ -65,7 +65,13 @@ export const ordersApi = {
   // 与 completeByCodes 的区别：那条只改状态、不产生财务流水，账目上看不到收入
   recordOfflineDeal: (
     orderId: number,
-    payload: { amount: number; teacher_name?: string | null; remark?: string | null },
+    payload: {
+      amount: number;
+      teacher_name?: string | null;
+      remark?: string | null;
+      /** 成交发生日期（ISO8601）：补录历史成交时按真实日期入账 */
+      deal_at?: string | null;
+    },
   ) =>
     client
       .post<{
