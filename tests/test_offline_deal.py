@@ -5,6 +5,7 @@
 本接口要求中介填**实际收到**的金额，写一条 offline_deal_in 流水，
 账目与现金一致；同时守住"有平台收款投递的单不得重复入账"。
 """
+
 from datetime import UTC
 
 import pytest
@@ -37,9 +38,7 @@ async def test_offline_deal_records_income_and_completes_order(client, db):
     assert order.status.value == "completed"
 
     record = (
-        await db.scalars(
-            select(FinancialRecord).where(FinancialRecord.order_id == order.id)
-        )
+        await db.scalars(select(FinancialRecord).where(FinancialRecord.order_id == order.id))
     ).first()
     assert record is not None
     assert record.type == FinancialType.offline_deal_in
@@ -111,11 +110,12 @@ async def test_offline_deal_rejects_non_positive_amount(client, db):
 async def test_offline_deal_accepts_backdated_deal_at(client, db):
     """补录历史成交：成交日期按真实发生日入账（期间统计才不会全堆在录账当天）。
 
-    边界：不得早于订单发布时间（成交不可能发生在订单之前）——这是防"编日期"的硬约束。
+    只有"未来日期"被拦（那是编数）。早于平台录单日是合法的回填场景
+    （平台上线前就谈成、事后补录），此时备注自动标注"回填"，对账可辨。
     """
     tenant = await make_tenant(db, "deal0006")
     order = await make_order(db, tenant.id, "DEAL-007")
-    # 模拟"11 月发布的单、12 月才成交"：把订单发布时间前移，否则任何回填日都早于发布
+    # 订单 10 天前发布，模拟"11 月发布的单"：回填日可以早于当前但晚于发布
     from datetime import datetime, timedelta
 
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -123,16 +123,16 @@ async def test_offline_deal_accepts_backdated_deal_at(client, db):
     await db.commit()
     headers = auth_header(tenant_token(tenant.id))
 
-    # 早于订单发布时间 → 拒绝
-    too_early = await client.post(
+    # 未来日期 → 拒绝
+    future = await client.post(
         f"/api/v1/orders/{order.id}/offline-deal",
-        json={"amount": 200, "deal_at": "2026-01-01T10:00:00"},
+        json={"amount": 200, "deal_at": (now + timedelta(days=2)).isoformat()},
         headers=headers,
     )
-    assert too_early.status_code == 422
-    assert "早于" in too_early.json()["detail"]
+    assert future.status_code == 422
+    assert "晚于" in future.json()["detail"]
 
-    # 晚于订单发布、早于当前 → 允许，且流水时间落到该日
+    # 晚于发布、早于当前 → 允许，流水时间落到该日
     backdate = now - timedelta(days=3)
     ok = await client.post(
         f"/api/v1/orders/{order.id}/offline-deal",
@@ -146,6 +146,34 @@ async def test_offline_deal_accepts_backdated_deal_at(client, db):
     ).first()
     assert record is not None
     assert record.created_at.strftime("%Y-%m-%d %H:%M") == backdate.strftime("%Y-%m-%d %H:%M")
+    # 回填日早于录单日时才打标；本例晚于发布，不应打标
+    assert "回填" not in (record.remark or "")
+
+
+@pytest.mark.asyncio
+async def test_offline_deal_backfill_earlier_than_order_is_annotated(client, db):
+    """平台上线前谈成、事后补录：允许，但备注要标明成交早于录单日。"""
+    tenant = await make_tenant(db, "deal0007")
+    order = await make_order(db, tenant.id, "DEAL-008")
+    await db.commit()
+
+    from datetime import datetime, timedelta
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    early = now - timedelta(days=30)  # 早于订单录入（今天）
+    resp = await client.post(
+        f"/api/v1/orders/{order.id}/offline-deal",
+        json={"amount": 240, "deal_at": early.isoformat()},
+        headers=auth_header(tenant_token(tenant.id)),
+    )
+    assert resp.status_code == 200, resp.text
+
+    record = (
+        await db.scalars(select(FinancialRecord).where(FinancialRecord.order_id == order.id))
+    ).first()
+    assert record is not None
+    assert record.created_at.strftime("%Y-%m-%d") == early.strftime("%Y-%m-%d")
+    assert "回填" in (record.remark or "")
 
 
 @pytest.mark.asyncio

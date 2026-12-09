@@ -1003,23 +1003,22 @@ async def record_offline_deal(
         raise HTTPException(status_code=422, detail="录账金额必须大于 0")
 
     # 成交日期：补录历史成交时以真实发生日入账，否则流水全堆在录账当天，
-    # 「本月/近7天」等期间口径失真。不得晚于当前时间，也不得早于订单发布。
+    # 「本月/近7天」等期间口径失真。只拦"未来日期"（那是编数）。
+    # 早于平台录单日是合法的——中介常有平台上线前就谈成、后来才补录的单，
+    # 这类在备注里自动标注，对账时一眼能看出是回填。
     deal_at = body.deal_at or utcnow()
     if deal_at.tzinfo is not None:
         deal_at = deal_at.astimezone(datetime.UTC).replace(tzinfo=None)
     if deal_at > utcnow():
         raise HTTPException(status_code=422, detail="成交日期不能晚于当前时间")
+
+    remark_parts = ["线下成交录账"]
     order_created = order.created_at
     if order_created is not None:
         if order_created.tzinfo is not None:
             order_created = order_created.astimezone(datetime.UTC).replace(tzinfo=None)
         if deal_at < order_created:
-            raise HTTPException(
-                status_code=422,
-                detail=f"成交日期不能早于订单发布时间（{order_created:%Y-%m-%d}）",
-            )
-
-    remark_parts = ["线下成交录账"]
+            remark_parts.append(f"回填：成交早于平台录单日（{order_created:%Y-%m-%d}）")
     if body.teacher_name:
         remark_parts.append(f"老师：{body.teacher_name}")
     if body.remark:
